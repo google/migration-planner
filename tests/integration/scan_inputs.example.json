@@ -1,0 +1,68 @@
+{
+  "exchange": {
+    "input": {
+      "header": [
+        "Email Id"
+      ],
+      "rows": [
+        [
+          "user1@contoso.onmicrosoft.com"
+        ]
+      ]
+    },
+    "timeout_seconds": 600
+  },
+  "chat": {
+    "input": {
+      "header": [
+        "Email or Team ID",
+        "Type"
+      ],
+      "rows": [
+        [
+          "user1@contoso.onmicrosoft.com",
+          "User"
+        ]
+      ]
+    },
+    "timeout_seconds": 600
+  },
+  "files": {
+    "sharepoint_site": {
+      "input": {
+        "header": [
+          "Entity"
+        ],
+        "rows": [
+          [
+            "https://contoso.sharepoint.com/sites/IntegrationTestSite"
+          ]
+        ]
+      },
+      "options": {
+        "include_team_sites": true,
+        "include_personal_sites": false
+      },
+      "timeout_seconds": 600,
+      "shallow_scan": true
+    },
+    "onedrive_user": {
+      "input": {
+        "header": [
+          "Entity"
+        ],
+        "rows": [
+          [
+            "user1@contoso.onmicrosoft.com"
+          ]
+        ]
+      },
+      "options": {
+        "include_team_sites": false,
+        "include_personal_sites": true
+      },
+      "timeout_seconds": 600,
+      "shallow_scan": true
+    }
+  }
+}
