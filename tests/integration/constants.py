@@ -18,6 +18,7 @@ planner. When the planner changes the name or the columns of a file it writes,
 this is the file to update.
 """
 
+import base64
 import os
 import re
 
@@ -189,4 +190,47 @@ FILES_FAILED_LIBRARIES_COLUMN = "Failed DL Count"
 FILES_INPUT_OPTIONS = {
     SHAREPOINT_INPUT: {"include_team_sites": True, "include_personal_sites": False},
     ONEDRIVE_INPUT: {"include_team_sites": False, "include_personal_sites": True},
+}
+
+# ---------------------------------------------------------------------------
+# CI setup (ci_setup)
+# ---------------------------------------------------------------------------
+
+# The checked-in example of each input CSV. It has the header the planner expects.
+EXAMPLE_INPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "example_inputs")
+# The variable that holds the user or site to scan, and the input CSV it goes into.
+CI_ENTRY_VARIABLES = {
+    "MP_IT_EXCHANGE_USER": EXCHANGE_INPUT,
+    "MP_IT_CHAT_USER": CHAT_INPUT,
+    "MP_IT_SHAREPOINT_SITE": SHAREPOINT_INPUT,
+    "MP_IT_ONEDRIVE_USER": ONEDRIVE_INPUT,
+}
+# The certificate files, base64-encoded because a CI secret can only hold text.
+CI_CERTIFICATE_VARIABLES = {
+    "MP_IT_CERTIFICATE_PEM_B64": "certificate.pem",
+    "MP_IT_PASSKEY_PFX_B64": "passkey.pfx",
+}
+# The planner names its certificate folder after these two. The client secret
+# is not needed by the setup script and is not read.
+CI_ID_VARIABLES = (TENANT_ID_ENV, CLIENT_ID_ENV)
+
+# ---------------------------------------------------------------------------
+# Made-up values for the offline tests (ci_setup_test)
+# ---------------------------------------------------------------------------
+
+# Stands in for the key file: every byte value, to show none is altered.
+CI_TEST_KEY_FILE = bytes(range(256))
+# Made-up IDs. The planner's certificate folder is named after them.
+CI_TEST_TENANT_ID = "00000000-0000-0000-0000-000000000001"
+CI_TEST_CLIENT_ID = "00000000-0000-0000-0000-000000000002"
+# The variables CI passes to the setup script, with made-up values.
+CI_TEST_ENVIRONMENT = {
+    TENANT_ID_ENV: CI_TEST_TENANT_ID,
+    CLIENT_ID_ENV: CI_TEST_CLIENT_ID,
+    "MP_IT_EXCHANGE_USER": "mail.user@contoso.onmicrosoft.com",
+    "MP_IT_CHAT_USER": "chat.user@contoso.onmicrosoft.com",
+    "MP_IT_SHAREPOINT_SITE": "https://contoso.sharepoint.com/sites/TestSite",
+    "MP_IT_ONEDRIVE_USER": "drive.user@contoso.onmicrosoft.com",
+    "MP_IT_CERTIFICATE_PEM_B64": base64.b64encode(b"-----BEGIN CERTIFICATE-----\n").decode(),
+    "MP_IT_PASSKEY_PFX_B64": base64.b64encode(CI_TEST_KEY_FILE).decode(),
 }

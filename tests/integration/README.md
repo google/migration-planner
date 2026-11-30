@@ -15,6 +15,7 @@ call.
 | `chat_test` | Teams and Chat planner: a deep scan at 100% sampling, and a "Last 6 Months" scan | Yes |
 | `files_test` | Files planner on a SharePoint site and a OneDrive user, in deep scan and shallow scan | Yes |
 | `redaction_test` | The placeholder replacement described under "What the tests print" | No |
+| `ci_setup_test` | The CI setup script | No |
 
 ## What each scan test checks
 
