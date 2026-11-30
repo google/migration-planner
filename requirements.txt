@@ -1,0 +1,14 @@
+# Packages the Migration Planner needs. Install with:
+#   pip install -r requirements.txt
+# tkinter is also required. It ships with Python on Windows and macOS; on
+# Debian or Ubuntu install the python3-tk system package.
+aiohttp
+certifi
+cryptography
+customtkinter
+pandas
+Pillow
+psutil
+requests
+sortedcontainers
+urllib3
