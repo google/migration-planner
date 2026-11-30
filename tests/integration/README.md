@@ -154,15 +154,21 @@ a single scan; in CI the job's time limit stops a scan that hangs.
 
 ## Running in CI
 
-This workflow in `.github/workflows/` runs the tests:
+These workflows in `.github/workflows/` run the tests:
 
 - `integration-tests.yml` runs the live tests after each merge to `main`, every
   night, and when started by hand. It runs them on Windows, Linux and macOS,
   one after another. If they fail, it opens an issue, or adds a comment to the
   one already open.
+- `integration-tests-pr.yml` runs the live tests on a pull request before it is
+  merged, once a reviewer has approved the run, on the same three operating
+  systems at the same time. It runs only for pull requests from branches
+  inside this repository, not from forks.
 
-The live tests read their credentials from the secrets of an environment named
-`integration-tests`, which only the `main` branch may use:
+The live tests read their credentials from the secrets of an environment:
+`integration-tests`, which only the `main` branch may use, and for pull
+requests `integration-tests-pr`, which requires a reviewer's approval for every
+run. Both hold the same secrets:
 
 | Secret | Holds |
 | --- | --- |

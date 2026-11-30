@@ -1,0 +1,104 @@
+# Runs the live integration tests on a pull request, before it is merged.
+# See tests/integration/README.md.
+#
+# A pull request can change any code this job runs, including the tests and
+# this file, and the job has the test credentials. So:
+#   - The credentials are secrets of the "integration-tests-pr" environment,
+#     which requires a reviewer to approve every run. Read the whole change
+#     before approving: the approved run executes it with the credentials.
+#   - It runs only for pull requests from branches inside this repository.
+#     Pull requests from forks get no secrets and are skipped. To test one,
+#     review it and push its commits to a branch inside the repository.
+#   - It uses the pull_request trigger, never pull_request_target.
+#   - Nothing is uploaded as an artifact.
+
+name: Integration tests (pull request)
+
+on:
+  # For pull requests that are to be merged into main, on each push to them.
+  pull_request:
+    branches: [main]
+
+# The token the job gets may only read the code.
+permissions:
+  contents: read
+
+# A new push to the pull request replaces the run for the previous push.
+concurrency:
+  group: integration-tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: Planners against the test tenant (${{ matrix.os }})
+    # Not in a fork of this repository, which has no test tenant. Not for a
+    # pull request that comes from a fork, which gets no secrets.
+    if: github.repository == 'google/migration-planner' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      # A failure on one operating system does not stop the others.
+      fail-fast: false
+      matrix:
+        # Every operating system the planner supports. They run at the same
+        # time, so a reviewer approves the run once for all three. Each scan
+        # reads one small user or site, so the load on the tenant stays low.
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # The tests take about 7 minutes. The limit stops a run that hangs.
+    timeout-minutes: 45
+    # Gives this job the secrets of the environment, once a reviewer has
+    # approved the run.
+    environment: integration-tests-pr
+    env:
+      # Makes Python read and print text as UTF-8 on Windows too. The planner's
+      # messages have characters that the Windows default encoding lacks.
+      PYTHONUTF8: '1'
+    steps:
+      # Each action is pinned to a commit; the comment gives its version.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tests do not push or fetch, so the token is not kept on disk.
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      # The planner creates a window. A Linux machine has no display, so a
+      # virtual one (Xvfb) is started and left running for the later steps;
+      # DISPLAY tells them where it is. Tk is the window library Python uses.
+      - name: Start a virtual display and install Tk (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb python3-tk
+          Xvfb :99 -screen 0 1280x1024x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
+      - name: Install the planner's packages
+        run: python -m pip install -r requirements.txt
+
+      # The user and site to scan, and the shallow scan certificate, name the
+      # test tenant, so they are secrets as well. ci_setup writes the input
+      # CSVs into tests/integration/inputs/ and the certificate into the
+      # planner's certificate folder, which is named after the two IDs. This
+      # step is not given the client secret.
+      - name: Write the input CSV and certificate files
+        run: python -m tests.integration.ci_setup
+        env:
+          M365_TENANT_ID: ${{ secrets.M365_TENANT_ID }}
+          M365_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+          MP_IT_EXCHANGE_USER: ${{ secrets.MP_IT_EXCHANGE_USER }}
+          MP_IT_CHAT_USER: ${{ secrets.MP_IT_CHAT_USER }}
+          MP_IT_SHAREPOINT_SITE: ${{ secrets.MP_IT_SHAREPOINT_SITE }}
+          MP_IT_ONEDRIVE_USER: ${{ secrets.MP_IT_ONEDRIVE_USER }}
+          MP_IT_CERTIFICATE_PEM_B64: ${{ secrets.MP_IT_CERTIFICATE_PEM_B64 }}
+          MP_IT_PASSKEY_PFX_B64: ${{ secrets.MP_IT_PASSKEY_PFX_B64 }}
+
+      # Only this step is given the client secret.
+      - name: Run the integration tests
+        run: python -m unittest tests.integration.exchange_test tests.integration.chat_test tests.integration.files_test -v
+        env:
+          M365_TENANT_ID: ${{ secrets.M365_TENANT_ID }}
+          M365_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+          M365_CLIENT_SECRET: ${{ secrets.M365_CLIENT_SECRET }}
