@@ -13,3 +13,4 @@ data/
 test_*.py
 .DS_Store
 certificate/
+tests/integration/inputs/
