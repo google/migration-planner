@@ -1,0 +1,98 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Live integration tests for the Teams and Chat planner.
+
+The planner has two scans: a deep scan, which reads the user's teams, channels
+and chats, and a "Last 6 Months" scan, which estimates from Microsoft's usage
+reports for the tenant and reads no messages.
+
+Run with:
+  python3 -m unittest tests.integration.chat_test -v
+"""
+
+import unittest
+
+from tests.integration import harness
+
+# The columns of the input CSV that hold the entry and whether it is a user or a team.
+_INPUT_ID_COLUMN = "Email or Team ID"
+_INPUT_TYPE_COLUMN = "Type"
+# The same two columns in the planner's report and batch files.
+_ID_COLUMN = "Source MicrosoftTeamsID"
+_TYPE_COLUMN = "Source Type"
+_BATCH_FOLDER = "suggested batches"
+_BATCH_HEADER = [_ID_COLUMN, _TYPE_COLUMN]
+# The report the planner writes for a scan: outputs/<timestamp>/teams_report_<timestamp>.csv.
+_REPORT_PREFIX = "teams_report_"
+_REPORT_HEADER = [_ID_COLUMN, _TYPE_COLUMN, "Name", harness.SUGGESTED_BATCH_COLUMN]
+
+
+class _ChatScanTest:
+  """Scans the user in chat_input.csv in one scan mode.
+
+  Subclasses set OPTIONS to the planner settings that select the mode.
+  """
+
+  OPTIONS = {}
+
+  @classmethod
+  def setUpClass(cls):
+    input_csv = harness.input_csv(harness.Workload.CHAT, harness.CHAT_INPUT)
+    cls.run_ = harness.run_planner(harness.Workload.CHAT, input_csv, cls.OPTIONS)
+    cls.users = [
+        row[_INPUT_ID_COLUMN] for row in harness.read_csv(input_csv) if row[_INPUT_TYPE_COLUMN].lower() == "user"
+    ]
+
+  def setUp(self):
+    self.assertEqual(self.run_.errors, [], "The scan reported errors.")
+    self.assertIsNotNone(self.run_.result, "The scan did not report completion.")
+
+  def test_run_log_has_no_errors_or_warnings(self):
+    self.assertEqual(harness.log_problems(self.run_), [])
+
+  def _report_rows(self):
+    return harness.read_csv(self.run_.find_file(_REPORT_PREFIX))
+
+  def test_report_has_the_expected_header(self):
+    self.assertEqual(harness.csv_header(self.run_.find_file(_REPORT_PREFIX)), _REPORT_HEADER)
+
+  def test_report_lists_every_input_user_once_and_no_entry_twice(self):
+    rows = self._report_rows()
+    reported_users = [row[_ID_COLUMN] for row in rows if row[_TYPE_COLUMN].lower() == "user"]
+    self.assertEqual(harness.entry_problems(self.run_, reported_users, self.users), [])
+    entries = [row[_ID_COLUMN] for row in rows]
+    self.assertEqual(len(entries), len(set(entries)), "An entry is listed more than once.")
+
+  def test_batch_files_have_the_right_header(self):
+    self.assertEqual(harness.batch_file_problems(self.run_, _BATCH_FOLDER, _BATCH_HEADER), [])
+
+  def test_every_entry_has_a_suggested_batch(self):
+    problems = harness.suggested_batch_problems(
+        self.run_, self._report_rows(), _ID_COLUMN, _BATCH_FOLDER, _ID_COLUMN
+    )
+    self.assertEqual(problems, [])
+
+
+class ChatDeepScanTest(_ChatScanTest, unittest.TestCase):
+  # Read every message, so the whole scan path runs.
+  OPTIONS = {"mode": "sampling", "sample_percentage": 100.0}
+
+
+class ChatLastSixMonthsScanTest(_ChatScanTest, unittest.TestCase):
+  OPTIONS = {"mode": "heuristics"}
+
+
+if __name__ == "__main__":
+  unittest.main()
