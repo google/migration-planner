@@ -161,3 +161,32 @@ CHAT_REPORT_HEADER = [CHAT_ID_COLUMN, CHAT_TYPE_COLUMN, "Name", SUGGESTED_BATCH_
 CHAT_DEEP_SCAN_OPTIONS = {"mode": "sampling", "sample_percentage": 100.0}
 # The planner settings for the "Last 6 Months" scan.
 CHAT_LAST_SIX_MONTHS_OPTIONS = {"mode": "heuristics"}
+
+# ---------------------------------------------------------------------------
+# Files planner (SharePoint and OneDrive)
+# ---------------------------------------------------------------------------
+
+# The one column of the input CSV: the site or user to scan.
+FILES_INPUT_COLUMN = "Entity"
+# The folder of batch files inside the output folder, and their one column.
+FILES_BATCH_FOLDER = "suggested_batches"
+FILES_BATCH_HEADER = ["Entity"]
+# The report the planner writes for a scan: outputs/<timestamp>/site_report_<timestamp>.csv.
+FILES_REPORT_PREFIX = "site_report_"
+# The report column that holds the site, and the one that counts its document libraries.
+FILES_SITE_COLUMN = "Site URL/Name"
+FILES_LIBRARY_COUNT_COLUMN = "DL Count"
+# The report's columns for a deep scan, with the planner's default settings.
+FILES_REPORT_HEADER = [
+    FILES_SITE_COLUMN, "Subsite Count", FILES_LIBRARY_COUNT_COLUMN, "List Count", "Folder Count", "File Count",
+    "Shortcut Count", "Folder Count > Depth Limit 100", "File Count > Depth Limit 100",
+    "Entities with > 500k item count", "Corpus Size", SUGGESTED_BATCH_COLUMN,
+]
+# A shallow scan adds this column after the library count: the libraries it could not read.
+FILES_FAILED_LIBRARIES_COLUMN = "Failed DL Count"
+# The planner tick-boxes that go with each input file: a list of sites is
+# scanned as SharePoint sites, a list of users as personal (OneDrive) sites.
+FILES_INPUT_OPTIONS = {
+    SHAREPOINT_INPUT: {"include_team_sites": True, "include_personal_sites": False},
+    ONEDRIVE_INPUT: {"include_team_sites": False, "include_personal_sites": True},
+}
