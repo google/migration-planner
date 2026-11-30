@@ -16,24 +16,21 @@
 import unittest
 from unittest import mock
 
+from tests.integration import constants
 from tests.integration import redaction
-
-_CREDENTIALS = {
-    "TENANT_ID": "11111111-2222-3333-4444-555555555555",
-    "CLIENT_ID": "abcde123-0000-0000-0000-000000000000",
-    "CLIENT_SECRET": "s3cr~et.Value+1",
-}
-_USER = "Test.User1@contoso.onmicrosoft.com"
-_SITE = "https://contoso.sharepoint.com/sites/IntegrationTestSite"
 
 
 class RedactionTest(unittest.TestCase):
 
   def setUp(self):
-    self.redact = redaction.build(_CREDENTIALS, [_USER, _SITE], secrets=["wrong-secret"])
+    self.credentials = constants.REDACTION_TEST_CREDENTIALS
+    self.user = constants.REDACTION_TEST_USER
+    self.site = constants.REDACTION_TEST_SITE
+    self.redact = redaction.build(self.credentials, [self.user, self.site], secrets=["wrong-secret"])
 
   def test_replaces_credentials(self):
-    text = f"tenant {_CREDENTIALS['TENANT_ID']} client {_CREDENTIALS['CLIENT_ID']} secret {_CREDENTIALS['CLIENT_SECRET']}"
+    credentials = self.credentials
+    text = f"tenant {credentials['TENANT_ID']} client {credentials['CLIENT_ID']} secret {credentials['CLIENT_SECRET']}"
     self.assertEqual(self.redact(text), "tenant <TENANT_ID> client <CLIENT_ID> secret <SECRET>")
 
   def test_replaces_extra_and_url_encoded_secrets(self):
@@ -47,7 +44,7 @@ class RedactionTest(unittest.TestCase):
     self.assertEqual(self.redact(text), "https://<TENANT>/personal/<USER>/Documents")
 
   def test_replaces_site_and_its_parts(self):
-    self.assertEqual(self.redact(f"Scanning {_SITE}/SubsiteA"), "Scanning <SITE>/SubsiteA")
+    self.assertEqual(self.redact(f"Scanning {self.site}/SubsiteA"), "Scanning <SITE>/SubsiteA")
     self.assertEqual(self.redact("GET /sites/IntegrationTestSite/_api/web"), "GET <SITE>/_api/web")
 
   def test_replaces_tenant_name_in_other_addresses(self):
@@ -62,9 +59,9 @@ class RedactionTest(unittest.TestCase):
     self.assertEqual(self.redact(text), text)
 
   def test_raw_output_can_be_turned_on(self):
-    with mock.patch.dict("os.environ", {redaction.RAW_OUTPUT_ENV: "1"}):
-      redact = redaction.build(_CREDENTIALS, [_USER])
-    self.assertEqual(redact(_USER), _USER)
+    with mock.patch.dict("os.environ", {constants.RAW_OUTPUT_ENV: "1"}):
+      redact = redaction.build(self.credentials, [self.user])
+    self.assertEqual(redact(self.user), self.user)
 
 
 if __name__ == "__main__":
