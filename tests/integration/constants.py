@@ -138,3 +138,26 @@ EXCHANGE_EMAIL_COLUMN = "Email Id"
 # The folder of batch files inside the output folder, and their one column.
 EXCHANGE_BATCH_FOLDER = "suggested batches"
 EXCHANGE_BATCH_HEADER = ["Source Exchange Email"]
+
+# ---------------------------------------------------------------------------
+# Teams and Chat planner
+# ---------------------------------------------------------------------------
+
+# The columns of the input CSV that hold the entry and whether it is a user or a team.
+CHAT_INPUT_ID_COLUMN = "Email or Team ID"
+CHAT_INPUT_TYPE_COLUMN = "Type"
+# The same two columns in the planner's report and batch files.
+CHAT_ID_COLUMN = "Source MicrosoftTeamsID"
+CHAT_TYPE_COLUMN = "Source Type"
+# The folder of batch files inside the output folder, and their columns.
+CHAT_BATCH_FOLDER = "suggested batches"
+CHAT_BATCH_HEADER = [CHAT_ID_COLUMN, CHAT_TYPE_COLUMN]
+# The report the planner writes for a scan: outputs/<timestamp>/teams_report_<timestamp>.csv.
+CHAT_REPORT_PREFIX = "teams_report_"
+# The report's columns.
+CHAT_REPORT_HEADER = [CHAT_ID_COLUMN, CHAT_TYPE_COLUMN, "Name", SUGGESTED_BATCH_COLUMN]
+# The planner settings for the deep scan. It reads every message (100%
+# sampling), so the whole scan path runs.
+CHAT_DEEP_SCAN_OPTIONS = {"mode": "sampling", "sample_percentage": 100.0}
+# The planner settings for the "Last 6 Months" scan.
+CHAT_LAST_SIX_MONTHS_OPTIONS = {"mode": "heuristics"}
