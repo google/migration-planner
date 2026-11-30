@@ -1,0 +1,150 @@
+# Runs the Migration Planner against a real Microsoft 365 test tenant.
+# See tests/integration/README.md.
+#
+# This workflow uses credentials, so it is deliberately narrow:
+#   - It runs only for the main branch: after a merge, nightly, or started by
+#     hand. It never runs for a pull request.
+#   - The credentials are secrets of the "integration-tests" environment, which
+#     only the main branch may use. They are not repository secrets.
+#   - Nothing is uploaded as an artifact. The logs of this repository are
+#     public, and the planner's reports and logs name the test tenant.
+
+name: Integration tests
+
+on:
+  # After each merge to main.
+  push:
+    branches: [main]
+  # Every night at 21:30 UTC, to notice a change on Microsoft's side or in the
+  # test tenant on a day with no merge.
+  schedule:
+    - cron: '30 21 * * *'
+  # By hand, from the Actions tab.
+  workflow_dispatch:
+
+# The token every job gets may only read the code. A job that needs more asks
+# for it below.
+permissions:
+  contents: read
+
+# One run at a time: the tests share one tenant, and Microsoft throttles it.
+# A new run waits for the run in progress to finish.
+concurrency:
+  group: integration-tests
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: Planners against the test tenant (${{ matrix.os }})
+    # Not in a fork, which has no test tenant. Not for another branch when
+    # started by hand, because the environment only serves main.
+    if: github.repository == 'google/migration-planner' && github.ref == 'refs/heads/main'
+    strategy:
+      # A failure on one operating system does not stop the others.
+      fail-fast: false
+      # One operating system after another, for the same reason as above:
+      # they share one tenant.
+      max-parallel: 1
+      matrix:
+        # Every operating system the planner supports.
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # The tests take about 7 minutes. The limit stops a run that hangs.
+    timeout-minutes: 45
+    # Gives this job the secrets of the environment.
+    environment: integration-tests
+    env:
+      # Makes Python read and print text as UTF-8 on Windows too. The planner's
+      # messages have characters that the Windows default encoding lacks.
+      PYTHONUTF8: '1'
+    steps:
+      # Each action is pinned to a commit; the comment gives its version.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tests do not push or fetch, so the token is not kept on disk.
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      # The planner creates a window. A Linux machine has no display, so a
+      # virtual one (Xvfb) is started and left running for the later steps;
+      # DISPLAY tells them where it is. Tk is the window library Python uses.
+      - name: Start a virtual display and install Tk (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb python3-tk
+          Xvfb :99 -screen 0 1280x1024x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
+      - name: Install the planner's packages
+        run: python -m pip install -r requirements.txt
+
+      # The user and site to scan, and the shallow scan certificate, name the
+      # test tenant, so they are secrets as well. ci_setup writes the input
+      # CSVs into tests/integration/inputs/ and the certificate into the
+      # planner's certificate folder, which is named after the two IDs. This
+      # step is not given the client secret.
+      - name: Write the input CSV and certificate files
+        run: python -m tests.integration.ci_setup
+        env:
+          M365_TENANT_ID: ${{ secrets.M365_TENANT_ID }}
+          M365_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+          MP_IT_EXCHANGE_USER: ${{ secrets.MP_IT_EXCHANGE_USER }}
+          MP_IT_CHAT_USER: ${{ secrets.MP_IT_CHAT_USER }}
+          MP_IT_SHAREPOINT_SITE: ${{ secrets.MP_IT_SHAREPOINT_SITE }}
+          MP_IT_ONEDRIVE_USER: ${{ secrets.MP_IT_ONEDRIVE_USER }}
+          MP_IT_CERTIFICATE_PEM_B64: ${{ secrets.MP_IT_CERTIFICATE_PEM_B64 }}
+          MP_IT_PASSKEY_PFX_B64: ${{ secrets.MP_IT_PASSKEY_PFX_B64 }}
+
+      # Only this step is given the client secret.
+      - name: Run the integration tests
+        run: python -m unittest tests.integration.exchange_test tests.integration.chat_test tests.integration.files_test -v
+        env:
+          M365_TENANT_ID: ${{ secrets.M365_TENANT_ID }}
+          M365_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+          M365_CLIENT_SECRET: ${{ secrets.M365_CLIENT_SECRET }}
+
+  report-failure:
+    # Opens an issue when the live tests fail, or adds a comment to the one
+    # that is already open. This job can write issues but has no access to the
+    # test credentials; the job above has the credentials and a read-only token.
+    name: Report a failure
+    needs: live
+    # always() lets this job run although the job above did not succeed.
+    # 'cancelled' is a job that was stopped before it finished.
+    if: always() && (needs.live.result == 'failure' || needs.live.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          # The gh command reads these two: the token to act with, and the
+          # repository to act on (this job does not check out the code).
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # The one issue that collects the failures. It is found by this title.
+          ISSUE_TITLE: Integration tests are failing on main
+        run: |
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="The live integration tests did not pass.
+
+          - Run: ${run_url}
+          - Started by: ${GITHUB_EVENT_NAME}
+          - Commit: ${GITHUB_SHA}
+
+          The run's log shows which check failed, with the tenant, user and site replaced by placeholders. See tests/integration/README.md."
+          # The number of the open issue with exactly this title, or nothing.
+          # The search also returns titles that only contain the words, so
+          # the exact match is made afterwards.
+          number="$(gh issue list --state open --search "in:title \"${ISSUE_TITLE}\"" --json number,title --jq "map(select(.title == \"${ISSUE_TITLE}\")) | .[0].number // empty")"
+          if [ -n "${number}" ]; then
+            gh issue comment "${number}" --body "${body}"
+          else
+            gh issue create --title "${ISSUE_TITLE}" --body "${body}"
+          fi

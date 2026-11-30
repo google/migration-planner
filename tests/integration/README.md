@@ -15,7 +15,7 @@ call.
 | `chat_test` | Teams and Chat planner: a deep scan at 100% sampling, and a "Last 6 Months" scan | Yes |
 | `files_test` | Files planner on a SharePoint site and a OneDrive user, in deep scan and shallow scan | Yes |
 | `redaction_test` | The placeholder replacement described under "What the tests print" | No |
-| `ci_setup_test` | The CI setup script | No |
+| `ci_setup_test` | The CI setup script described under "Running in CI" | No |
 
 ## What each scan test checks
 
@@ -151,6 +151,32 @@ each planner writes. Update it when the planner's output format changes.
 
 The scans run one after another in the test process. There is no time limit on
 a single scan; in CI the job's time limit stops a scan that hangs.
+
+## Running in CI
+
+This workflow in `.github/workflows/` runs the tests:
+
+- `integration-tests.yml` runs the live tests after each merge to `main`, every
+  night, and when started by hand. It runs them on Windows, Linux and macOS,
+  one after another. If they fail, it opens an issue, or adds a comment to the
+  one already open.
+
+The live tests read their credentials from the secrets of an environment named
+`integration-tests`, which only the `main` branch may use:
+
+| Secret | Holds |
+| --- | --- |
+| `M365_TENANT_ID`, `M365_CLIENT_ID`, `M365_CLIENT_SECRET` | The test app's credentials |
+| `MP_IT_EXCHANGE_USER`, `MP_IT_CHAT_USER`, `MP_IT_ONEDRIVE_USER` | The email address of the user each planner scans |
+| `MP_IT_SHAREPOINT_SITE` | The address of the site the Files planner scans |
+| `MP_IT_CERTIFICATE_PEM_B64`, `MP_IT_PASSKEY_PFX_B64` | The two shallow scan certificate files, base64-encoded |
+
+`ci_setup.py` writes the input CSV files and the certificate files from those
+secrets before the tests: the CSVs into `tests/integration/inputs/`, and the
+certificate into the planner's `certificate/` folder. The CI machine is
+discarded when the job ends.
+To encode a certificate file, run `base64 -w0 passkey.pfx` on Linux or
+`base64 -i passkey.pfx` on macOS.
 
 ## Adding another tool
 
