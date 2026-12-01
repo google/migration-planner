@@ -1,6 +1,7 @@
 from ui.exchange_online_ui import MigrationEstimatorTool
 from ui import utils as ui_utils
 from ui.files_shallow import shallow_ui_helpers
+from util.cloud_environment import get_cloud_profile
 from util.constants import *
 from util import files_batch_planner
 from datetime import timedelta, datetime
@@ -742,6 +743,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(f"Cloud Environment: {get_cloud_profile().summary_text}")
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
