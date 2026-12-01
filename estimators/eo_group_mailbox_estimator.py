@@ -4,13 +4,12 @@ from typing import Any, Callable, Dict, List, Optional
 
 from estimators.estimator import Estimator
 from util.auth_manager import TokenManager
+from util.cloud_environment import get_cloud_profile
 from util.connectors import UrlInvoker
 from util.utils import ScanConfig, create_batches, create_request_to_response_map, get_batch_responses_map, get_relative_url, process_pagination_responses, group_responses_by_key
 from util.enums import FailureType
 
 import json
-
-GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 
 class EOGroupMailBoxEstimator(Estimator):
     def __init__(self,
@@ -76,6 +75,7 @@ class EOGroupMailBoxEstimator(Estimator):
         return "EXCHANGE_ONLINE"
 
     def _get_group_ids_for_tenant(self) -> List:    
+        graph_base_url = get_cloud_profile().graph_base_url
         group_ids: List[str] = []
         graph_user_endpoint = "/groups?$filter=not(resourceProvisioningOptions/any(x:x eq 'Team'))&$select=id,mail&$top=999"
         
@@ -88,7 +88,7 @@ class EOGroupMailBoxEstimator(Estimator):
         batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
         idx = 0
         for batch in user_batches:
-            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
             batch_id_to_batch_map[idx] = batch
             idx += 1
 
@@ -111,7 +111,7 @@ class EOGroupMailBoxEstimator(Estimator):
                     
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
-                        relative_url = get_relative_url(next_url, GRAPH_BASE_URL)
+                        relative_url = get_relative_url(next_url, graph_base_url)
                         pending_next_items.append({
                             "tenant_query": query_key,
                             "url": relative_url
@@ -130,7 +130,7 @@ class EOGroupMailBoxEstimator(Estimator):
             next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 next_batch_id_to_batch_map[idx] = batch
                 idx += 1
                 
@@ -142,7 +142,7 @@ class EOGroupMailBoxEstimator(Estimator):
             
             for batch_id, responses in next_response_map.items():
                 batch = next_batch_id_to_batch_map[batch_id]
-                new_pending_next_items.extend(process_pagination_responses(batch, responses, query_to_resp_map, "tenant_query", GRAPH_BASE_URL, None, False))
+                new_pending_next_items.extend(process_pagination_responses(batch, responses, query_to_resp_map, "tenant_query", graph_base_url, None, False))
                 
             pending_next_items = new_pending_next_items
 
@@ -164,6 +164,7 @@ class EOGroupMailBoxEstimator(Estimator):
         if not group_ids:
             return group_to_thread_ids
             
+        graph_base_url = get_cloud_profile().graph_base_url
         thread_api = "groups/{group_id}/threads?$select=id&$top=10"
         
         group_id_maps = [{"group_id": group_id} for group_id in group_ids]
@@ -173,7 +174,7 @@ class EOGroupMailBoxEstimator(Estimator):
         batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
         idx = 0
         for batch in group_batches:
-            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
             batch_id_to_batch_map[idx] = batch
             idx += 1
 
@@ -196,7 +197,7 @@ class EOGroupMailBoxEstimator(Estimator):
                     
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
-                        relative_url = get_relative_url(next_url, GRAPH_BASE_URL)
+                        relative_url = get_relative_url(next_url, graph_base_url)
                         pending_next_items.append({
                             "group_id": group_id,
                             "url": relative_url
@@ -225,7 +226,7 @@ class EOGroupMailBoxEstimator(Estimator):
             next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 next_batch_id_to_batch_map[idx] = batch
                 idx += 1
                 
@@ -237,7 +238,7 @@ class EOGroupMailBoxEstimator(Estimator):
             
             for batch_id, responses in next_response_map.items():
                 batch = next_batch_id_to_batch_map[batch_id]
-                new_pending_next_items.extend(process_pagination_responses(batch, responses, group_to_resp_map, "group_id", GRAPH_BASE_URL, None, False))
+                new_pending_next_items.extend(process_pagination_responses(batch, responses, group_to_resp_map, "group_id", graph_base_url, None, False))
                 
             pending_next_items = new_pending_next_items
 
@@ -321,9 +322,10 @@ class EOGroupMailBoxEstimator(Estimator):
         optimal_concurrency = min(4, self.config.concurrency)
         response_map: Dict[int, List[Dict[str, Any]]] = {}
         
+        graph_base_url = get_cloud_profile().graph_base_url
         with ThreadPoolExecutor(max_workers=optimal_concurrency) as local_executor:
             for batch in batches:
-                futures_map[idx] = local_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = local_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 

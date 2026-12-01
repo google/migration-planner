@@ -7,7 +7,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from util.thread_safe_ds import AtomicInt
 from util.enums import FailureType
 import re
-from util.constants import GRAPH_BASE_URL
+from util.cloud_environment import get_cloud_profile
 
 class EOEmailEstimator(Estimator):
     def __init__(
@@ -52,6 +52,8 @@ class EOEmailEstimator(Estimator):
         if self.is_hard_stop_requested():
             return {user_id: 0 for user_id in user_ids}
 
+        graph_base_url = get_cloud_profile().graph_base_url
+
         # Extract all the top level folders.
         user_id_maps = [{"userId": user_id} for user_id in user_ids]
         folder_api = "users/{userId}/mailFolders?$select=id,displayName,childFolderCount,totalItemCount&$top=999"
@@ -63,7 +65,7 @@ class EOEmailEstimator(Estimator):
         batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
         idx = 0
         for batch in user_batches:
-            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
             batch_id_to_batch_map[idx] = batch
             idx += 1
 
@@ -87,7 +89,7 @@ class EOEmailEstimator(Estimator):
                     
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
-                        relative_url = get_relative_url(next_url, GRAPH_BASE_URL)
+                        relative_url = get_relative_url(next_url, graph_base_url)
                         pending_next_items.append({
                             "userId": user_id,
                             "url": relative_url
@@ -116,7 +118,7 @@ class EOEmailEstimator(Estimator):
             next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 next_batch_id_to_batch_map[idx] = batch
                 idx += 1
                 
@@ -128,7 +130,7 @@ class EOEmailEstimator(Estimator):
             
             for batch_id, responses in next_response_map.items():
                 batch = next_batch_id_to_batch_map[batch_id]
-                new_pending_next_items.extend(process_pagination_responses(batch, responses, user_to_resp_map, "userId", GRAPH_BASE_URL, failures, True))
+                new_pending_next_items.extend(process_pagination_responses(batch, responses, user_to_resp_map, "userId", graph_base_url, failures, True))
                 
             pending_next_items = new_pending_next_items
             
@@ -228,6 +230,7 @@ class EOEmailEstimator(Estimator):
             failures: List[Dict[str, Any]]
     ) -> None:
         try:
+            graph_base_url = get_cloud_profile().graph_base_url
             child_folder_api = "users/{userId}/mailFolders/{folderId}/childFolders?$select=id,displayName,childFolderCount,totalItemCount&$top=999"
 
             user_id_to_folder_id: List[Dict[str, Any]] = []
@@ -246,7 +249,7 @@ class EOEmailEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -280,7 +283,7 @@ class EOEmailEstimator(Estimator):
                         
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, GRAPH_BASE_URL)
+                            relative_url = get_relative_url(next_url, graph_base_url)
                             pending_next_items.append({
                                 "folderId": folder_id,
                                 "url": relative_url,
@@ -314,7 +317,7 @@ class EOEmailEstimator(Estimator):
                 batch_id_to_batch_map = {}
                 idx = 0
                 for batch in batches:
-                    futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                    futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     batch_id_to_batch_map[idx] = batch
                     idx += 1
 
@@ -324,7 +327,7 @@ class EOEmailEstimator(Estimator):
 
                 for batch_id, responses in response_map.items():
                     batch = batch_id_to_batch_map[batch_id]
-                    new_pending_next_items.extend(process_pagination_responses(batch, responses, folder_context_map, "folderId", GRAPH_BASE_URL, failures, True))
+                    new_pending_next_items.extend(process_pagination_responses(batch, responses, folder_context_map, "folderId", graph_base_url, failures, True))
                     
                 pending_next_items = new_pending_next_items
                 

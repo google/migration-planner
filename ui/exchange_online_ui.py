@@ -3072,7 +3072,8 @@ class MigrationEstimatorTool(ctk.CTk):
 
   def _get_all_users_graph(self, manager):
     users = []
-    url = f"{GRAPH_BASE_URL}/users?$select=id,userPrincipalName,proxyAddresses&$top=999"
+    graph_base_url = get_cloud_profile().graph_base_url
+    url = f"{graph_base_url}/users?$select=id,userPrincipalName,proxyAddresses&$top=999"
     token_data = manager.get_valid_token_slot(self.log_msg)
     token = token_data["token"]
     session = manager.get_session()
@@ -3107,6 +3108,7 @@ class MigrationEstimatorTool(ctk.CTk):
     if not emails:
       return []
     resolved = []
+    graph_base_url = get_cloud_profile().graph_base_url
     custom_url_provided = url is not None
     if not custom_url_provided:
       url = ("{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
@@ -3129,12 +3131,12 @@ class MigrationEstimatorTool(ctk.CTk):
         # to Graph intact instead of being treated as URL syntax.
         cln = urllib.parse.quote(email.replace("'", "''"), safe="")
         if custom_url_provided:
-          target_urls = [url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)]
+          target_urls = [url.format(GRAPH_BASE_URL=graph_base_url, cln=cln)]
         else:
           target_urls = [
-              f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName"
+              f"{graph_base_url}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
+              f"{graph_base_url}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
+              f"{graph_base_url}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName"
           ]
         for u in target_urls:
           lookup_error = None
