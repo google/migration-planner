@@ -1,4 +1,5 @@
 from ui.exchange_online_ui import MigrationEstimatorTool
+import ui.utils as ui_utils
 from concurrent.futures import ThreadPoolExecutor, as_completed, Future
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -26,6 +27,7 @@ from util.connectors import UrlInvoker
 from util.enums import FailureType
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
+from util.cloud_environment import get_cloud_profile
 from util.constants import *
 from util import run_logger
 
@@ -220,6 +222,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     inner_pad = ctk.CTkFrame(inputs_frame, fg_color="transparent")
     inner_pad.pack(fill="x", padx=15, pady=15)
 
+    ui_utils.build_cloud_info_row(inner_pad, ctk)
     self.create_entry(inner_pad, "Tenant ID", self.tenant_id)
     self.create_entry(inner_pad, "Client ID", self.client_ids)
     self.create_entry(inner_pad, "Client Secret", self.client_secrets, show="*")
@@ -1611,6 +1614,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(f"Cloud Environment: {get_cloud_profile().summary_text}")
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
