@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from util.cloud_environment import get_cloud_profile
 from util.constants import DEFAULT_ETA_MAX_BATCHES
 from util.enums import FailureType, ResourceType
 
@@ -180,8 +181,9 @@ def get_relative_url(url: str, base_url: str) -> str:
     if relative_url.startswith("/"):
       relative_url = relative_url[1:]
     return relative_url
-  elif url.startswith("https://graph.microsoft.com/beta/"):
-    return url[len("https://graph.microsoft.com/beta/") :]
+  beta_prefix = f"{get_cloud_profile().graph_beta_url}/"
+  if url.startswith(beta_prefix):
+    return url[len(beta_prefix) :]
   return url
 
 
