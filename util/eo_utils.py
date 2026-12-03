@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urljoin
 import urllib.request, urllib.error, urllib.parse
 import requests
+from util.cloud_environment import get_cloud_profile
 from util.connectors import UrlInvoker
 from util.connectors import TokenManager
 from util.constants import *
@@ -27,7 +28,7 @@ def fetch_user_batch_data(
   token_data = token_manager.get_valid_token_slot(logger)
 
   session = token_manager.get_session()
-  batch_url = f"{GRAPH_BASE_URL}/$batch"
+  batch_url = f"{get_cloud_profile().graph_base_url}/$batch"
 
   batch_requests = []
 
@@ -173,7 +174,7 @@ def fetch_calendar_events(
 ) -> int:
   """Fetches event counts for a list of calendars."""
   total_events = 0
-  batch_url = f"{GRAPH_BASE_URL}/$batch"
+  batch_url = f"{get_cloud_profile().graph_base_url}/$batch"
   batch_size = 4  # Since these are effectively concurrent calls within a mailbox, maintain at < 4.
   for i in range(0, len(calendars), batch_size):
     if stop_event and stop_event.is_set():

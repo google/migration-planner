@@ -4,11 +4,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from estimators.estimator import Estimator
 from util.auth_manager import TokenManager
+from util.cloud_environment import get_cloud_profile
 from util.connectors import UrlInvoker
 from util.utils import ScanConfig, create_batches, create_request_to_response_map
 from util.enums import FailureType
-
-GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 
 class EOSharedMailBoxEstimator(Estimator):
     def __init__(self,
@@ -54,10 +53,11 @@ class EOSharedMailBoxEstimator(Estimator):
         user_id_maps = [{"userId": user_id} for user_id in user_ids]
         user_batches = create_batches(mailbox_setting_endpoint, user_id_maps, self.config.parallel_batches, True)
 
+        graph_base_url = get_cloud_profile().graph_base_url
         idx = 0
         for batch in user_batches:
             batch_id_to_batch_map[idx] = batch
-            batch_id_to_future_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            batch_id_to_future_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
             idx += 1
 
         batch_id_to_responses_map: Dict[int, List[Dict[str, Any]]] = {}
@@ -91,10 +91,11 @@ class EOSharedMailBoxEstimator(Estimator):
         batch_id_to_future_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
         batch_id_to_responses_map: Dict[int, List[Dict[str, Any]]] = {}
         
+        graph_base_url = get_cloud_profile().graph_base_url
         idx = 0
         for batch in shared_mail_box_batches:
             batch_id_to_batch_map[idx] = batch
-            batch_id_to_future_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            batch_id_to_future_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
             idx += 1
 
         for batch_id, future in batch_id_to_future_map.items():
