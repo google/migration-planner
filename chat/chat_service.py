@@ -16,7 +16,7 @@ import pandas as pd
 import requests
 from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
-from util.constants import GRAPH_BASE_URL
+from util.cloud_environment import get_cloud_profile
 from util.db_manager import DatabaseManager
 from util.rate_limiter import HybridLimiter
 import util.state_registry
@@ -68,7 +68,7 @@ class ChatScannerService:
         time.sleep(wait_time)
       members_response = self.client.get_with_retry(
           session,
-          f"{GRAPH_BASE_URL}/chats/{chat_id}/members",
+          f"{get_cloud_profile().graph_base_url}/chats/{chat_id}/members",
           {"Authorization": f"Bearer {token_data['token']}"},
           auth,
           token_data,

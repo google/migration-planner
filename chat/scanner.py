@@ -26,7 +26,7 @@ import typing
 import aiohttp
 from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
-from util.constants import GRAPH_BASE_URL
+from util.cloud_environment import get_cloud_profile
 from util.db_manager import DatabaseManager
 from util.rate_limiter import HybridLimiter
 from util.state_registry import AuditLogger
@@ -108,7 +108,8 @@ class MigrationScanner:
       return cached_count
 
     count = 0
-    base_url = f"{GRAPH_BASE_URL}/chats/{chat_id}/messages?$top=50"
+    graph_base_url = get_cloud_profile().graph_base_url
+    base_url = f"{graph_base_url}/chats/{chat_id}/messages?$top=50"
     token_data = token_manager.get_valid_token_slot()
     token = token_data["token"]
     session = token_manager.get_session()
@@ -147,7 +148,7 @@ class MigrationScanner:
 
         async def _chat_probe(skip_value: int) -> bool:
           def _sync_probe():
-            test_url = f"{GRAPH_BASE_URL}/chats/{chat_id}/messages?$top=1&$skip={skip_value}"
+            test_url = f"{graph_base_url}/chats/{chat_id}/messages?$top=1&$skip={skip_value}"
             response = self.client.get_with_retry(
                 session,
                 test_url,
@@ -202,8 +203,9 @@ class MigrationScanner:
 
     root_count = 0
     pages = 0
+    graph_base_url = get_cloud_profile().graph_base_url
     next_link = (
-        f"{GRAPH_BASE_URL}/teams/{team_id}/channels/"
+        f"{graph_base_url}/teams/{team_id}/channels/"
         f"{channel_id}/messages?$top=50"
     )
     hit_limit = False
@@ -253,7 +255,7 @@ class MigrationScanner:
 
         async def _chan_probe(skip_value: int) -> bool:
           test_url = (
-              f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
+              f"{graph_base_url}/teams/{team_id}/channels/{channel_id}"
               f"/messages?$top=1&$skip={skip_value}"
           )
           probe_data, probe_status = await self.client.get_with_retry_async(
@@ -281,7 +283,7 @@ class MigrationScanner:
           root_count = 10000  # Fallback if density estimation fails
 
           try:
-            latest_url = f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}/messages?$top=1"
+            latest_url = f"{graph_base_url}/teams/{team_id}/channels/{channel_id}/messages?$top=1"
             latest_data, _ = await self.client.get_with_retry_async(
                 session,
                 latest_url,
@@ -296,7 +298,7 @@ class MigrationScanner:
                 latest_value[0].get("createdDateTime") if latest_value else None
             )
 
-            url_10k = f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}/messages?$top=1&$skip=10000"
+            url_10k = f"{graph_base_url}/teams/{team_id}/channels/{channel_id}/messages?$top=1&$skip=10000"
             data_10k, _ = await self.client.get_with_retry_async(
                 session,
                 url_10k,
@@ -311,7 +313,7 @@ class MigrationScanner:
                 value_10k[0].get("createdDateTime") if value_10k else None
             )
 
-            chan_url = f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
+            chan_url = f"{graph_base_url}/teams/{team_id}/channels/{channel_id}"
             channel_data, _ = await self.client.get_with_retry_async(
                 session,
                 chan_url,
@@ -376,7 +378,8 @@ class MigrationScanner:
       self, token_manager: TokenManager
   ) -> dict[str, int] | None:
     """Pulls D180 interval report dataset for global counting."""
-    url = f"{GRAPH_BASE_URL}/reports/getTeamsUserActivityUserDetail(period='D180')"
+    reports_base_url = get_cloud_profile().teams_reports_base_url
+    url = f"{reports_base_url}/reports/getTeamsUserActivityUserDetail(period='D180')"
     token_data = token_manager.get_valid_token_slot()
     headers = {"Authorization": f"Bearer {token_data['token']}"}
     try:
@@ -410,7 +413,8 @@ class MigrationScanner:
       self, token_manager: TokenManager
   ) -> dict[str, typing.Any] | None:
     """Pulls activity data and triggers serialized field parsing."""
-    url = f"{GRAPH_BASE_URL}/reports/getTeamsTeamActivityDetail(period='D180')"
+    reports_base_url = get_cloud_profile().teams_reports_base_url
+    url = f"{reports_base_url}/reports/getTeamsTeamActivityDetail(period='D180')"
     token_data = token_manager.get_valid_token_slot()
     headers = {"Authorization": f"Bearer {token_data['token']}"}
     try:
@@ -509,7 +513,7 @@ class MigrationScanner:
       try:
         responses = self.client.execute_batch_request(
             token_manager.get_session(),
-            f"{GRAPH_BASE_URL}/$batch",
+            f"{get_cloud_profile().graph_base_url}/$batch",
             token_manager,
             token_data,
             batch_requests,
@@ -632,7 +636,7 @@ class MigrationScanner:
       try:
         responses = self.client.execute_batch_request(
             token_manager.get_session(),
-            f"{GRAPH_BASE_URL}/$batch",
+            f"{get_cloud_profile().graph_base_url}/$batch",
             token_manager,
             token_data,
             batch_requests,
@@ -732,7 +736,7 @@ class MigrationScanner:
       try:
         responses = self.client.execute_batch_request(
             token_manager.get_session(),
-            f"{GRAPH_BASE_URL}/$batch",
+            f"{get_cloud_profile().graph_base_url}/$batch",
             token_manager,
             token_data,
             batch_requests,
@@ -817,7 +821,7 @@ class MigrationScanner:
         "assignedPlans/any(c:c/service eq 'TeamspaceAPI' and c/capabilityStatus eq 'Enabled')"
     )
     url = (
-        f"{GRAPH_BASE_URL}/users"
+        f"{get_cloud_profile().graph_base_url}/users"
         f"?$filter={filter_query}"
         "&$select=id,userPrincipalName"
         "&$top=999"
@@ -858,7 +862,7 @@ class MigrationScanner:
 
     teams = []
     url = (
-        f"{GRAPH_BASE_URL}/groups?$filter=resourceProvisioningOptions/any(x:x"
+        f"{get_cloud_profile().graph_base_url}/groups?$filter=resourceProvisioningOptions/any(x:x"
         " eq 'Team')&$select=id,displayName&$top=999"
     )
     token_data = token_manager.get_valid_token_slot()
@@ -936,7 +940,7 @@ class MigrationScanner:
       try:
         responses = self.client.execute_batch_request(
             token_manager.get_session(),
-            f"{GRAPH_BASE_URL}/$batch",
+            f"{get_cloud_profile().graph_base_url}/$batch",
             token_manager,
             token_data,
             batch_requests,
