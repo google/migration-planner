@@ -12,9 +12,6 @@ import time
 import base64
 import json
 
-TOKEN_URL_TEMPLATE = "https://login.microsoftonline.com/{0}/oauth2/v2.0/token"
-GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
-GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 MAX_RETRIES = 30
 BACKOFF = 2
 SHOW_LOAD_MULTIPLIER = False
