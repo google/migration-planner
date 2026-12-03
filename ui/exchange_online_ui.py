@@ -20,6 +20,7 @@ import webbrowser
 from util.connectors import TokenManager, UrlInvoker
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
+from util.cloud_environment import get_cloud_profile
 from util.constants import *
 from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
@@ -67,9 +68,12 @@ class MigrationEstimatorTool(ctk.CTk):
     self.scan_email = ctk.BooleanVar(value=True)
     self.recursive_email_scan = ctk.BooleanVar(value=False)
     self.scan_encrypted_email = ctk.BooleanVar(value=False)
-    self.scan_contact = ctk.BooleanVar(value=True)
+    profile = get_cloud_profile()
+    self.scan_contact = ctk.BooleanVar(value=profile.supports_contacts)
     self.scan_calendar = ctk.BooleanVar(value=True)
-    self.scan_in_place_archives = ctk.BooleanVar(value=True)
+    self.scan_in_place_archives = ctk.BooleanVar(
+        value=profile.supports_in_place_archives
+    )
     self.scan_shared_mail_boxes = ctk.BooleanVar(value=True)
     self.scan_group_mail_boxes = ctk.BooleanVar(value=True)
     self.concurrency = ctk.IntVar(value=10)
@@ -1479,6 +1483,7 @@ class MigrationEstimatorTool(ctk.CTk):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(f"Cloud Environment: {get_cloud_profile().summary_text}")
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
@@ -1524,6 +1529,7 @@ class MigrationEstimatorTool(ctk.CTk):
 
   def _get_scan_configuration(self) -> ScanConfig:
     """Reads configuration variables from UI controls."""
+    profile = get_cloud_profile()
     return ScanConfig(
         tenant_id=self.tenant_id.get().strip(),
         client_ids=[
@@ -1537,9 +1543,12 @@ class MigrationEstimatorTool(ctk.CTk):
         scan_email=self.scan_email.get(),
         recursive_email_scan=self.recursive_email_scan.get(),
         scan_encrypted_email=self.scan_encrypted_email.get(),
-        scan_contact=self.scan_contact.get(),
+        scan_contact=self.scan_contact.get() and profile.supports_contacts,
         scan_calendar=self.scan_calendar.get(),
-        scan_in_place_archives=self.scan_in_place_archives.get(),
+        scan_in_place_archives=(
+            self.scan_in_place_archives.get()
+            and profile.supports_in_place_archives
+        ),
         scan_shared_mail_boxes=self.scan_shared_mail_boxes.get(),
         scan_group_mail_boxes=self.scan_group_mail_boxes.get(),
         concurrency=self.concurrency.get(),
