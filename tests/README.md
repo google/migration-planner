@@ -21,6 +21,7 @@ python3 -m unittest tests.<package>.<module>
 | EO shared mailboxes - sanity | `python3 -m unittest tests.eo_shared_mail_boxes.sanity_tests` | No |
 | EO shared mailboxes - load | `python3 -m unittest tests.eo_shared_mail_boxes.load_tests` | Yes |
 | EO group mailboxes - sanity | `python3 -m unittest tests.eo_group_mailboxes.sanity_tests` | No |
+| Integration (live, see below) | `python3 -m unittest tests.integration.exchange_test tests.integration.chat_test tests.integration.files_test tests.integration.failure_handling_test` | No, but needs credentials |
 
 ## Load tests need a fixture first
 
@@ -55,7 +56,8 @@ TEST_DATA_PATH=tests/files/test_data/state_7.json python3 -m unittest tests.file
 
 ## Keep the tests offline
 
-No test may reach the network. `EOInPlaceArchiveEstimator` authenticates its
+No test may reach the network, except the integration tests in
+`tests/integration/` (see the last section). `EOInPlaceArchiveEstimator` authenticates its
 auxiliary `TokenManager` inside `__init__`, so its tests patch
 `TokenManager.authenticate_all` in `setUp` before constructing the estimator.
 If that patch is dropped, authentication fails against the fake tenant, the
@@ -71,3 +73,11 @@ pattern to any new estimator that authenticates during construction.
 | `FileNotFoundError: Test data not found at ...` | Fixture never generated | Run the suite's `data_state_creator.py` |
 | A load test reports counts that are all `0` | The estimator hit the network during construction and set the stop event | Patch the estimator's authentication in `setUp` |
 | A load test is off by a small constant | The fixture's expectations disagree with the estimator | Regenerate the fixture; if it still disagrees, the generator and estimator have genuinely diverged |
+
+## Integration tests call Microsoft
+
+Every suite above runs offline. The suite in `tests/integration/` is the one
+exception: it runs the planners end to end against a real Microsoft 365 test
+tenant. It needs credentials for that tenant, and fails before making any
+network call when they are not set. See
+[tests/integration/README.md](integration/README.md).
