@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -90,36 +91,61 @@ class ChatScannerService:
     session = auth.get_session()
 
     try:
+      total_chats = len(chat_id_pool)
+      chat_iter = iter(chat_id_pool)
+      max_in_flight = max(1, concurrency_val * 2)
+      in_flight: set[concurrent.futures.Future] = set()
+      processed = 0
+
       with concurrent.futures.ThreadPoolExecutor(
           max_workers=concurrency_val
       ) as executor_pool:
-        futures = [
-            executor_pool.submit(
-                self._process_single_chat,
-                chat_id,
-                auth,
-                scanner,
-                token_data,
-                session,
-            )
-            for chat_id in chat_id_pool
-        ]
-        for i, future in enumerate(concurrent.futures.as_completed(futures), 1):
-          is_success, message_count, member_count = future.result()
-          if is_success:
-            messages_aggregate += message_count
-            members_aggregate += member_count
-            successes_aggregate += 1
-          self.ui_callback(
-              "scan_progress",
-              source="chats",
-              entity_type="Chats",
-              progress=0.2 + 0.8 * (i / max(1, len(futures))),
-              extra_text=f"Scanning Chats ({i}/{len(futures)})",
-              processed=i,
-              failed=i - successes_aggregate,
-              cumulative=messages_aggregate,
+        for chat_id in itertools.islice(chat_iter, max_in_flight):
+          in_flight.add(
+              executor_pool.submit(
+                  self._process_single_chat,
+                  chat_id,
+                  auth,
+                  scanner,
+                  token_data,
+                  session,
+              )
           )
+
+        while in_flight:
+          done, in_flight = concurrent.futures.wait(
+              in_flight, return_when=concurrent.futures.FIRST_COMPLETED
+          )
+          for future in done:
+            processed += 1
+            is_success, message_count, member_count = future.result()
+            if is_success:
+              messages_aggregate += message_count
+              members_aggregate += member_count
+              successes_aggregate += 1
+            self.ui_callback(
+                "scan_progress",
+                source="chats",
+                entity_type="Chats",
+                progress=0.2 + 0.8 * (processed / max(1, total_chats)),
+                extra_text=f"Scanning Chats ({processed}/{total_chats})",
+                processed=processed,
+                failed=processed - successes_aggregate,
+                cumulative=messages_aggregate,
+            )
+            if not self.stop_event.is_set():
+              next_chat_id = next(chat_iter, None)
+              if next_chat_id is not None:
+                in_flight.add(
+                    executor_pool.submit(
+                        self._process_single_chat,
+                        next_chat_id,
+                        auth,
+                        scanner,
+                        token_data,
+                        session,
+                    )
+                )
     finally:
       auth.return_token_slot(token_data)
     return messages_aggregate, members_aggregate, successes_aggregate
@@ -302,6 +328,7 @@ class ChatScannerService:
               for _, row in df.iterrows()
               if pd.notna(row["teamId"])
           ]
+      del df
 
     if config.mode == "heuristics":
       self.log_func("Applying automated heuristics estimation profiles.")
@@ -331,7 +358,7 @@ class ChatScannerService:
       channel_messages = int(channels * 110)
       self.ui_callback("phase_status", source="chats", status="complete")
       self.ui_callback("phase_status", source="channels", status="complete")
-      team_details = {}
+      team_channel_counts = {}
 
     else:
       self.log_func(f"Engaging sampled framework ({sample_percentage}%)...")
@@ -356,19 +383,14 @@ class ChatScannerService:
 
       chat_id_pool = []
       private_chats = 0
+      user_chat_counts: dict[str, int] = {}
+      avg_chats = 0.0
 
       if all_users:
         self.ui_callback("phase_status", source="chats", status="running")
-        raw_chat_counts = scanner.fetch_user_chat_counts_batch(
+        user_chat_counts, seen_chats = scanner.fetch_user_chat_counts_batch(
             auth, all_users, self.ui_callback
         )
-        seen_chats: set[str] = set()
-        chat_counts: dict[str, list[str]] = {}
-        for uid, chats in raw_chat_counts.items():
-          unique_for_user = [cid for cid in chats if cid not in seen_chats]
-          seen_chats.update(unique_for_user)
-          chat_counts[uid] = unique_for_user
-
         private_chats = len(seen_chats)
 
         if private_chats > 0:
@@ -376,12 +398,20 @@ class ChatScannerService:
               private_chats,
               max(1, int(private_chats * (sample_percentage / 100.0))),
           )
-          chat_id_pool = random.sample(sorted(seen_chats), chat_sample_size)
+          seen_chats_list = list(seen_chats)
+          seen_chats.clear()
+          del seen_chats
+          chat_id_pool = random.sample(seen_chats_list, chat_sample_size)
+          del seen_chats_list
         else:
+          seen_chats.clear()
+          del seen_chats
           chat_id_pool = []
 
-        total_chats_est = sum(len(chats) for chats in chat_counts.values())
-        avg_chats = total_chats_est / len(chat_counts) if chat_counts else 0
+        total_chats_est = sum(user_chat_counts.values())
+        avg_chats = (
+            total_chats_est / len(user_chat_counts) if user_chat_counts else 0
+        )
       else:
         self.log_func("No users to sample, skipping private chat scanning.")
 
@@ -395,6 +425,7 @@ class ChatScannerService:
         self.log_func("CSV of users supplied without teams. Resolving teams from users...")
         unique_teams = scanner.fetch_users_joined_teams_batch(auth, csv_users, self.ui_callback)
         all_teams = [{"id": tid, "displayName": tname} for tid, tname in unique_teams.items()]
+        del unique_teams
         team_ids = [t["id"] for t in all_teams if t.get("id")]
         teams = len(all_teams)
         self.log_func(f"Resolved {teams} unique teams from users.")
@@ -407,6 +438,7 @@ class ChatScannerService:
           for t in all_teams
           if t.get("id") and t.get("displayName")
       }
+      del all_teams
       team_details = scanner.fetch_all_channels_for_teams_batch(auth, team_ids, self.ui_callback)
 
       channels = sum(details["channels"] for details in team_details.values())
@@ -416,9 +448,13 @@ class ChatScannerService:
       )
 
       all_ch_tuples = []
+      team_channel_counts: dict[str, int] = {}
       for team_id, details in team_details.items():
+        team_channel_counts[team_id] = details.get("channels", 0)
         for channel_id in details.get("all_channel_ids", []):
           all_ch_tuples.append((team_id, channel_id))
+      team_details.clear()
+      del team_details
 
       if all_ch_tuples:
         channel_sample_size = max(
@@ -428,6 +464,7 @@ class ChatScannerService:
         sampled_channels = random.sample(all_ch_tuples, channel_sample_size)
       else:
         sampled_channels = []
+      del all_ch_tuples
 
       self.log_func(
           f"Firing Parallel Gate: {len(chat_id_pool)} chats &"
@@ -453,6 +490,8 @@ class ChatScannerService:
         channel_messages_from_sample, channel_successes = (
             channel_future.result()
         )
+
+        del chat_id_pool, sampled_channels
 
         self.ui_callback("phase_status", source="chats", status="complete")
         self.ui_callback("phase_status", source="channels", status="complete")
@@ -497,12 +536,12 @@ class ChatScannerService:
           else 0
       )
       team_memberships = int(average_members * len(team_ids))
+      del team_member_details, sampled_member_teams
 
     # Prepare output mapping for ETA engine
     team_map = {}
-    if config.mode == "sampling" and team_details:
-      for team_id, details in team_details.items():
-        channel_count = details.get("channels", 0)
+    if config.mode == "sampling" and team_channel_counts:
+      for team_id, channel_count in team_channel_counts.items():
         effective_messages = (
             int(channel_messages * (channel_count / max(1, channels)))
             if channels > 0
@@ -538,11 +577,11 @@ class ChatScannerService:
             continue
           lookup_id = (
               u_id
-              if u_id in chat_counts
-              else (u.get("id") if u.get("id") in chat_counts else None)
+              if u_id in user_chat_counts
+              else (u.get("id") if u.get("id") in user_chat_counts else None)
           )
           user_chats_count = (
-              len(chat_counts[lookup_id])
+              user_chat_counts[lookup_id]
               if lookup_id is not None
               else avg_chats
           )
