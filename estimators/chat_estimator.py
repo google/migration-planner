@@ -13,7 +13,6 @@ from util.constants import MEMBERSHIP_COST_SEC
 from util.constants import CHANNEL_QPS
 from util.constants import MESSAGE_QPS
 from util.constants import MEMBERSHIP_QPS
-from util.db_manager import DatabaseManager
 from util.state_registry import AuditLogger
 from util.state_registry import MetricsRegistry
 from util.utils import ScanConfig
@@ -54,32 +53,29 @@ class ChatEstimator(Estimator):
         ext_cb(event_type, **kwargs)
 
     try:
-      # Establish persistent data store anchor for isolated metrics
-      with DatabaseManager("data/chat_migration_v2.db") as db:
-        with AuditLogger("outputs") as auditor:
-          metrics = MetricsRegistry()
-          client = GraphBatchClient(log_func=self.logger)
+      with AuditLogger("outputs") as auditor:
+        metrics = MetricsRegistry()
+        client = GraphBatchClient(log_func=self.logger)
 
-          service = ChatScannerService(
-              db=db,
-              client=client,
-              metrics=metrics,
-              audit_logger=auditor,
-              stop_event=self.stop_event,
-              log_func=self.logger,
-              ui_callback=_ui_proxy,
-          )
+        service = ChatScannerService(
+            client=client,
+            metrics=metrics,
+            audit_logger=auditor,
+            stop_event=self.stop_event,
+            log_func=self.logger,
+            ui_callback=_ui_proxy,
+        )
 
-          token_manager = self.url_invoker.token_manager
-          concurrency = getattr(self.config, "concurrency", 10)
+        token_manager = self.url_invoker.token_manager
+        concurrency = getattr(self.config, "concurrency", 10)
 
-          # Execute consolidated parallel orchestration
-          result = service.execute_scan(self.config, token_manager, concurrency)
+        # Execute consolidated parallel orchestration
+        result = service.execute_scan(self.config, token_manager, concurrency)
 
-          if result is None:
-            return {}
+        if result is None:
+          return {}
 
-          return result
+        return result
 
     except Exception as e:
       if self.logger:

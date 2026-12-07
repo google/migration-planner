@@ -1568,6 +1568,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     self.stop_scan_event.clear()
     self.chat_scan_results = None
+    self.id_to_display_name = {}
     run_logger.start_run("chat")
     self.spinners_active = {}
     self.spinner_indices = {}
@@ -1894,13 +1895,13 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         chunk["name"] = batch_name
         batches.append(chunk)
 
-      from util.db_manager import DatabaseManager
-      with DatabaseManager("data/chat_migration_v2.db") as db:
-        teams_cached = db.get_roster_teams()
-        if teams_cached:
-          for t in teams_cached:
-            if t.get("id") and t.get("displayName"):
-              self.id_to_display_name[t["id"]] = t["displayName"]
+      if hasattr(self, "chat_scan_results") and self.chat_scan_results:
+        team_display_names = self.chat_scan_results.get(
+            "team_display_names", {}
+        )
+        for team_id, display_name in team_display_names.items():
+          if team_id and display_name:
+            self.id_to_display_name[team_id] = display_name
 
       teams_rows = []
       for chunk in all_chunks_with_time:

@@ -27,7 +27,6 @@ import aiohttp
 from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
-from util.db_manager import DatabaseManager
 from util.rate_limiter import HybridLimiter
 from util.state_registry import AuditLogger
 from util.state_registry import MetricsRegistry
@@ -38,7 +37,6 @@ logger = logging.getLogger(__name__)
 class MigrationScanner:
   """Conducts highly complex data collection scans including extrapolation."""
 
-  db: DatabaseManager
   client: GraphBatchClient
   metrics: MetricsRegistry
   audit_logger: AuditLogger | None
@@ -51,7 +49,6 @@ class MigrationScanner:
 
   def __init__(
       self,
-      db: DatabaseManager,
       client: GraphBatchClient,
       metrics: MetricsRegistry,
       audit_logger: AuditLogger | None = None,
@@ -62,7 +59,6 @@ class MigrationScanner:
       stop_event: threading.Event | None = None,
       log_func: typing.Callable[[str], None] | None = None,
   ) -> None:
-    self.db = db
     self.client = client
     self.metrics = metrics
     self.audit_logger = audit_logger
@@ -101,11 +97,6 @@ class MigrationScanner:
     if "19:meeting_" in chat_id:
       # Currently meeting-based chats are not part of the migration.
       return 0
-
-    cached_count = self.db.get_processed_chat(chat_id)
-    if cached_count is not None:
-      logger.info("Chat cache hit %s. Count: %d", chat_id, cached_count)
-      return cached_count
 
     count = 0
     base_url = f"{GRAPH_BASE_URL}/chats/{chat_id}/messages?$top=50"
@@ -174,14 +165,11 @@ class MigrationScanner:
         count = asyncio.run(_run_extrapolation())
 
     except Exception:
-      # Fixed Critical: Prevents recording partial states on terminal crash.
       logger.exception("Critical chat scan interruption on %s.", chat_id)
       raise
     finally:
       token_manager.return_token_slot(token_data)
 
-    # Success confirmation only executes on clean exhaust cycle completion.
-    self.db.save_processed_chat(chat_id, count)
     return count
 
   async def count_channel_messages_async(
@@ -194,11 +182,6 @@ class MigrationScanner:
   ) -> tuple[int, int, int]:
     """Asynchronous heavy scanning enforcing density estimation math."""
     stop = self.stop_event
-    cached = await asyncio.to_thread(
-        self.db.get_processed_channel, team_id, channel_id
-    )
-    if cached is not None:
-      return cached
 
     root_count = 0
     pages = 0
@@ -356,20 +339,12 @@ class MigrationScanner:
           )
 
     except Exception:
-      logger.exception("Critical async scan interrupt. Aborting DB write.")
+      logger.exception("Critical async scan interrupt on channel %s.", channel_id)
       raise
 
     reply_count = int(root_count * 0.5)
     total = root_count + reply_count
 
-    await asyncio.to_thread(
-        self.db.save_processed_channel,
-        team_id,
-        channel_id,
-        root_count,
-        reply_count,
-        total,
-    )
     return root_count, reply_count, total
 
   def fetch_report_user_detail(
@@ -475,20 +450,19 @@ class MigrationScanner:
         deduped[uid] = unique_chats
       return deduped
 
+    discovered_chats: set[str] = set()
     for user in users:
       user_id = user.get("id") or user.get("userPrincipalName")
-      if not user_id:
+      if not user_id or user_id in raw_counts:
         continue
-      cached = self.db.get_processed_user(user_id)
-      if cached is not None:
-        raw_counts[user_id] = list(dict.fromkeys(cached))
-      else:
-        raw_counts[user_id] = []
-        # Query up to 50 chats per request to minimize pagination steps
-        active_queries[user_id] = f"/users/{user_id}/chats?$select=id&$top=50"
+      raw_counts[user_id] = []
+      # Query up to 50 chats per request to minimize pagination steps
+      active_queries[user_id] = f"/users/{user_id}/chats?$select=id&$top=50"
 
     if not active_queries:
-      return _deduplicate_across_users(raw_counts)
+      return {}
+
+    total_users = len(raw_counts)
 
     # Loop until all pages of chats for all users are fully retrieved
     while active_queries and not self.stop_event.is_set():
@@ -546,12 +520,12 @@ class MigrationScanner:
             else:
               # No more pages for this user
               active_queries.pop(user_id, None)
-              # Deduplicate within this user's own chat list before saving to SQLite:
+              # Deduplicate within this user's own chat list:
               # Graph's /users/{id}/chats pagination is ordered by recent activity, so if a
               # chat receives a new message while @odata.nextLink pages are being fetched,
               # the same chat_id can shift across page boundaries and appear on multiple pages.
               raw_counts[user_id] = list(dict.fromkeys(raw_counts[user_id]))
-              self.db.save_processed_user(user_id, raw_counts[user_id])
+              discovered_chats.update(raw_counts[user_id])
           else:
             status_val = response.get("status")
             body = response.get("body", {})
@@ -564,12 +538,12 @@ class MigrationScanner:
             active_queries.pop(user_id, None)
             # Deduplicate any duplicate chat_ids accumulated across earlier @odata.nextLink pages
             raw_counts[user_id] = list(dict.fromkeys(raw_counts[user_id]))
-            self.db.save_processed_user(user_id, raw_counts[user_id])
+            discovered_chats.update(raw_counts[user_id])
 
         if ui_callback:
           # Update progress based on number of completed users
-          completed_count = len(users) - len(active_queries)
-          progress_val = 0.2 * (completed_count / max(1, len(users)))
+          completed_count = total_users - len(active_queries)
+          progress_val = 0.2 * (completed_count / max(1, total_users))
           
           ui_callback(
               "scan_progress",
@@ -578,11 +552,11 @@ class MigrationScanner:
               label="Discovered Chats",
               progress=progress_val,
               extra_text=(
-                  f"Enumerating Chats ({completed_count}/{len(users)} users completed)"
+                  f"Enumerating Chats ({completed_count}/{total_users} users completed)"
               ),
               processed=completed_count,
               failed=0,
-              cumulative=self.db.get_discovered_chat_count(),
+              cumulative=len(discovered_chats),
           )
 
       except Exception:
@@ -702,13 +676,7 @@ class MigrationScanner:
   ) -> dict[str, dict[str, typing.Any]]:
     """Orchestrates threaded batch fetching of team channel sub-structures."""
     details: dict[str, dict[str, typing.Any]] = {}
-    to_do = []
-    for team_id in teams:
-      cached = self.db.get_processed_team(team_id)
-      if cached and "all_channel_ids" in cached:
-        details[team_id] = cached
-      else:
-        to_do.append(team_id)
+    to_do = list(teams)
 
     if not to_do:
       return details
@@ -765,7 +733,6 @@ class MigrationScanner:
                 "private_channels": len(private_channels),
             }
             local_details[team_id] = team_entry
-            self.db.save_processed_team(team_id, team_entry)
           else:
             status_val = response.get("status")
             body = response.get("body", {})
@@ -852,10 +819,6 @@ class MigrationScanner:
       self, token_manager: TokenManager
   ) -> list[dict[str, typing.Any]]:
     """Recovers fully indexed set of active graph team identities."""
-    cached = self.db.get_roster_teams()
-    if cached is not None:
-      return cached
-
     teams = []
     url = (
         f"{GRAPH_BASE_URL}/groups?$filter=resourceProvisioningOptions/any(x:x"
@@ -882,8 +845,6 @@ class MigrationScanner:
     finally:
       token_manager.return_token_slot(token_data)
 
-    if teams and self.stop_event and not self.stop_event.is_set():
-      self.db.save_roster_teams(teams)
     return teams
 
   def fetch_team_details_batch(
@@ -891,13 +852,7 @@ class MigrationScanner:
   ) -> dict[str, dict[str, typing.Any]]:
     """Simultaneously gathers comprehensive channel and membership counts."""
     details: dict[str, dict[str, typing.Any]] = {}
-    to_do = []
-    for team_id in teams:
-      cached = self.db.get_processed_team(team_id)
-      if cached and "members" in cached:
-        details[team_id] = cached
-      else:
-        to_do.append(team_id)
+    to_do = list(teams)
 
     if not to_do:
       return details
@@ -952,14 +907,10 @@ class MigrationScanner:
             continue
           team_id, detail_type = request_info
           if team_id not in local_details:
-            existing_team = self.db.get_processed_team(team_id)
-            if existing_team is not None:
-              local_details[team_id] = existing_team
-            else:
-              local_details[team_id] = {
-                  "channels": 0,
-                  "members": 0,
-              }
+            local_details[team_id] = {
+                "channels": 0,
+                "members": 0,
+            }
 
           if response.get("status") == 200:
             items_list = response.get("body", {}).get("value", [])
@@ -998,7 +949,6 @@ class MigrationScanner:
               local_details[team_id]["private_channels"] = len(
                   local_details[team_id]["private_channel_ids"]
               )
-            self.db.save_processed_team(team_id, local_details[team_id])
           else:
             status_val = response.get("status")
             body = response.get("body", {})

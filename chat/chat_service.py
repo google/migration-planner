@@ -17,7 +17,6 @@ import requests
 from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
-from util.db_manager import DatabaseManager
 from util.rate_limiter import HybridLimiter
 import util.state_registry
 
@@ -27,7 +26,6 @@ class ChatScannerService:
 
   def __init__(
       self,
-      db: DatabaseManager,
       client: GraphBatchClient,
       metrics: util.state_registry.MetricsRegistry,
       audit_logger: util.state_registry.AuditLogger,
@@ -35,7 +33,6 @@ class ChatScannerService:
       log_func: typing.Callable[[str], None],
       ui_callback: typing.Callable[..., None],
   ) -> None:
-    self.db = db
     self.client = client
     self.metrics = metrics
     self.audit_logger = audit_logger
@@ -242,7 +239,6 @@ class ChatScannerService:
       random.seed(seed_val)
 
     scanner = MigrationScanner(
-        db=self.db,
         client=self.client,
         metrics=self.metrics,
         audit_logger=self.audit_logger,
@@ -257,6 +253,7 @@ class ChatScannerService:
     # Initialize variables that will be set differently in each mode
     private_channels = 0
     team_memberships = 0
+    team_display_names: dict[str, str] = {}
 
     csv_users = []
     csv_teams = []
@@ -372,10 +369,16 @@ class ChatScannerService:
           seen_chats.update(unique_for_user)
           chat_counts[uid] = unique_for_user
 
-        private_chats = scanner.db.get_discovered_chat_count()
+        private_chats = len(seen_chats)
 
-        chat_sample_size = max(1, int(private_chats * (sample_percentage / 100.0)))
-        chat_id_pool = scanner.db.get_random_discovered_chat_sample(chat_sample_size)
+        if private_chats > 0:
+          chat_sample_size = min(
+              private_chats,
+              max(1, int(private_chats * (sample_percentage / 100.0))),
+          )
+          chat_id_pool = random.sample(sorted(seen_chats), chat_sample_size)
+        else:
+          chat_id_pool = []
 
         total_chats_est = sum(len(chats) for chats in chat_counts.values())
         avg_chats = total_chats_est / len(chat_counts) if chat_counts else 0
@@ -395,12 +398,15 @@ class ChatScannerService:
         team_ids = [t["id"] for t in all_teams if t.get("id")]
         teams = len(all_teams)
         self.log_func(f"Resolved {teams} unique teams from users.")
-        if all_teams and self.stop_event and not self.stop_event.is_set():
-          scanner.db.save_roster_teams(all_teams)
       else:
         all_teams = scanner.fetch_all_teams_graph(auth)
         team_ids = [t["id"] for t in all_teams if t.get("id")]
         teams = len(all_teams)
+      team_display_names = {
+          t["id"]: t["displayName"]
+          for t in all_teams
+          if t.get("id") and t.get("displayName")
+      }
       team_details = scanner.fetch_all_channels_for_teams_batch(auth, team_ids, self.ui_callback)
 
       channels = sum(details["channels"] for details in team_details.values())
@@ -419,23 +425,7 @@ class ChatScannerService:
             1, int(len(all_ch_tuples) * (sample_percentage / 100.0))
         )
         channel_sample_size = min(len(all_ch_tuples), channel_sample_size)
-        cached_ch_keys = (
-            scanner.db.get_processed_channel_keys(channel_sample_size)
-            if hasattr(scanner.db, "get_processed_channel_keys")
-            else None
-        )
-        if isinstance(cached_ch_keys, list) and cached_ch_keys:
-          all_ch_set = set(all_ch_tuples)
-          valid_cached = [pair for pair in cached_ch_keys if pair in all_ch_set]
-          if len(valid_cached) >= channel_sample_size:
-            sampled_channels = valid_cached[:channel_sample_size]
-          else:
-            cached_set = set(valid_cached)
-            remaining_pool = [p for p in all_ch_tuples if p not in cached_set]
-            needed = min(len(remaining_pool), channel_sample_size - len(valid_cached))
-            sampled_channels = valid_cached + random.sample(remaining_pool, needed)
-        else:
-          sampled_channels = random.sample(all_ch_tuples, channel_sample_size)
+        sampled_channels = random.sample(all_ch_tuples, channel_sample_size)
       else:
         sampled_channels = []
 
@@ -599,4 +589,5 @@ class ChatScannerService:
         "private_chat_memberships": private_chat_memberships,
         "t_map": team_map,
         "u_map": user_map,
+        "team_display_names": team_display_names,
     }
