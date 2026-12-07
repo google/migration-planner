@@ -32,6 +32,7 @@ from core.cert_auth import (
     load_certificate,
 )
 from util.auth_manager import TokenManager
+from util.cloud_environment import get_cloud_profile
 from util.constants import (
     COLOR_BACKGROUND,
     COLOR_ERROR,
@@ -51,7 +52,6 @@ from util.constants import (
     FONT_BODY_SMALL,
     FONT_HEADER_MEDIUM,
     FONT_HEADER_SMALL,
-    GRAPH_BASE_URL,
     THROTTLING_STATUS_CODES,
 )
 from util.files_shallow.cert_token_manager import CertTokenManager
@@ -304,7 +304,7 @@ def _show_cert_upload_instructions_modal(
 
   instructions_body = (
       f"1. Locate the certificate file generated at:\n   {pem_path}\n\n"
-      f"2. Log in to the Microsoft Azure portal and navigate to the App Registration with Client ID:\n   {client_id}\n\n"
+      f"2. Log in to the {get_cloud_profile().azure_portal} and navigate to the App Registration with Client ID:\n   {client_id}\n\n"
       "3. Upload the certificate under:\n   Certificates & secrets -> Certificates -> Upload certificate"
   )
   ctk.CTkLabel(
@@ -676,7 +676,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
       graph_token = graph_manager.get_valid_token_slot()
       log("Certificate check: looking up the SharePoint address via Microsoft Graph...")
       resp = graph_manager.session.get(
-          f"{GRAPH_BASE_URL}/sites/root?$select=webUrl",
+          f"{get_cloud_profile().graph_base_url}/sites/root?$select=webUrl",
           headers={"Authorization": f"Bearer {graph_token['token']}"},
           timeout=30.0,
       )
