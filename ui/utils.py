@@ -180,6 +180,7 @@ def build_eo_resource_checkbox_list(self, ctk):
       corner_radius=4,
       fg_color=COLOR_PRIMARY,
       border_color=COLOR_TEXT_SUB,
+      state="normal" if profile.supports_group_mailboxes else "disabled",
   ).pack(side="left", padx=10)
   ctk.CTkLabel(
       self.adv_frame,
