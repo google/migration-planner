@@ -4,6 +4,8 @@
 
 ## What's new
 
+- **Creator Counts (Scan All Sites — Deep Scan)**: Automatically generates a user-wise breakdown of observed files and folders across the selected OneDrive and SharePoint site types, using existing item metadata and only the necessary paginated directory lookups to resolve creator emails.
+
 - **Files Shallow Scan (Default Mode for OneDrive & SharePoint)**:
   - **Fast Tenant-Scale Assessment**: **Shallow Scan** is now enabled by default in the Files Planner, rapidly collecting folder counts, file counts, Document Library counts, and active corpus sizes across OneDrive and SharePoint without traversing full folder trees.
   - **Guided Certificate Setup**: On first run, the tool automatically generates a local security certificate at `certificate/<tenant_id>_<client_id>/certificate.pem` and displays a **Certificate Upload** dialog with a one-click **Copy Path** button and step-by-step upload instructions for Microsoft Entra ID.
@@ -260,7 +262,7 @@ Click **"Show Advanced Settings"** to tune the performance:
 #### 1. Connect & Source Selection
 *   **Connect with Microsoft**: Enter your Tenant ID, Client ID, and Client Secret.
 *   **User Source**:
-    *   **Scan All Sites**: Scans all Personal (OneDrive) and/or SharePoint sites in the tenant.
+    *   **Scan All Sites**: Scans all Personal (OneDrive) and/or SharePoint sites in the tenant. With **Shallow Scan** switched OFF, also generates a creator count report for the selected site types.
     *   **Upload CSV**: Supports two workflows:
         1. **Targeted Entity Scan (`Entity` CSV)**: Scan a specific subset of OneDrive users (`user@domain.com`) and/or SharePoint site collection URLs (`https://...`). Only one column named `Entity` is required:
            ```csv
@@ -283,6 +285,7 @@ Click **"Show Advanced Settings"** to configure your scan mode:
     *   **Include Historical File Versions** stays available in Shallow Scan at no extra cost. For each Document Library, the corpus including versions is estimated as `TotalSize − AdditionalFileStreamSize` (never below the active size), and every version is treated as a file of the library's average size: estimated files = corpus incl. versions ÷ (`TotalFileStreamSize` ÷ `TotalFileCount`), plus a 10% buffer, rounded up. ETAs then use these values. The dashboard shows **Total Corpus Size (incl. Versions)** and an **Estimated Files (incl. Versions)** card. The site report and exported report add `Corpus Size (incl. Versions)` and `Estimated File Count (incl. Versions)` columns, while `Corpus Size` and `File Count` keep the active (current version) values. Site reports without these columns still upload: with versions ticked, the tool logs a warning and proceeds without versions.
 *   **Deep Scan (Toggle Shallow Scan OFF)**:
     *   Switch **Shallow Scan** **OFF** if you need folder depth analysis (`> depth limit 100`), shortcut counts, file size distribution buckets, Recycle Bin sizing, exact per-file Historical File Versions sizing, Encrypted File detection, or Depth Reports for Large Resources (`suggested_batches/depth_report.csv`).
+    *   **Creator Counts (Scan All Sites only)**: Switch **Shallow Scan** **OFF** and Select **Scan All Sites**, and enable both site types to aggregate across OneDrive and SharePoint in a single scan. In case of migrating users who have created 500k+ items across all OneDrive(s) and SharePoint sites, use Target Sharding Users List while setting up migration batches.
     *   **Recommended Workflow**: Run **Shallow Scan** first across your tenant. If any sites, Subsites, or Document Libraries exceed 500k items, Shallow Scan automatically generates a `suggested_batches/DeepScanRecommended.csv` file in the output folder—you can then switch **Shallow Scan** OFF and upload `DeepScanRecommended.csv` to run a Deep Scan only on those large sites.
 *   **Site Types to Scan**:
     *   **Include Personal Sites (OneDrive)**: Scans Personal / OneDrive sites.
@@ -431,6 +434,7 @@ Once the scan completes, artifacts are saved under `/outputs/<timestamp>/` and c
 1.  **Site Report (`site_report_<timestamp>.csv`)**: Site-by-site breakdown of subsites, Document Libraries (`DL Count` and `Failed DL Count` in Shallow Scan), lists, folders, files, corpus size, threshold count (`>500k`), and `Suggested Batch`.
 2.  **Suggested Batch Files (`suggested_batches/`)**: Individual batch CSV files (`Batch1.csv`, `Batch2.csv`, etc.) ready for migration planning.
 3.  **Sites for Deep Scan (`suggested_batches/DeepScanRecommended.csv`)** *(Shallow Scan, when entities >500k items are detected)*: A ready-to-upload `Entity` CSV containing the URLs of sites that exceeded the 500k item threshold so you can run a targeted Deep Scan on them.
+4.  **Creator Counts (`creator_counts_<timestamp>.csv`)** *(Scan All Sites — Deep Scan only)*: User email, file count, folder count and total item count across the selected site types.
 
 Execution logs are written live to `/logs/files_<timestamp>.log`, with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 

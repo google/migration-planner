@@ -1010,6 +1010,32 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         df_output.drop(columns=["Resource Count"], inplace=True)
       
       df_output.to_csv(report_path, index=False)
+      if "creatorCountReport" in file_metrics:
+        try:
+          from util.creator_counts import write_creator_report
+          creator_report = file_metrics["creatorCountReport"]
+          coverage = creator_report["coverage"]
+          prefix = "[WARNING] " if coverage["status"] == "partial" else ""
+          self.log_msg(
+              f"{prefix}Creator counts: {coverage['status']}; "
+              f"drives completed {coverage['completed_drives']:,}/{coverage['discovered_drives']:,}; "
+              f"observed items {coverage['observed_items']:,}; "
+              f"items with user GUIDs {coverage['items_with_user_guid']:,}; "
+              f"items with resolved user emails {coverage['items_with_user_email']:,}."
+          )
+          if coverage["unresolved_user_items"] or coverage["non_user_or_unknown_items"]:
+            self.log_msg(
+                f"[WARNING] Creator CSV retains {coverage['unresolved_user_items']:,} "
+                "items without resolved user emails and "
+                f"{coverage['non_user_or_unknown_items']:,} non-user or unknown items "
+                "under labeled rows; combined rows may represent multiple creators."
+            )
+          if coverage["status"] == "partial":
+            self.log_msg("[WARNING] Creator counts are incomplete; do not treat them as tenant-wide totals.")
+          creator_path = write_creator_report(output_dir, creator_report, ts)
+          self.log_msg(f"Creator count report exported to: {creator_path}")
+        except Exception as e:
+          self.log_msg(f"[WARNING] Could not export creator count report: {e}")
       
       batches_dir = os.path.join(output_dir, "suggested_batches")
       os.makedirs(batches_dir, exist_ok=True)
