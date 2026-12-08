@@ -18,14 +18,6 @@ from util.constants import ENCRYPTED_FILE_ETA_MULTIPLIER
 import traceback
 import json
 
-
-def _graph_base_url() -> str:
-    return get_cloud_profile().graph_base_url
-
-
-def _graph_beta_url() -> str:
-    return get_cloud_profile().graph_beta_url
-
 class FolderNode:
     __slots__ = (
         'id', 'parent_id', 'drive_id', 'name', 'web_url',
@@ -645,6 +637,7 @@ class FileEstimator(Estimator):
         level: int = 1
     ):
         try:
+            graph_base_url = get_cloud_profile().graph_base_url
             site_url = "/sites/{siteId}/sites?$select=id,webUrl,isPersonalSite&$top=999"
             batches = create_batches(site_url, [{"siteId": site_id} for site_id in site_ids], self.config.parallel_batches, True)
 
@@ -652,7 +645,7 @@ class FileEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -696,7 +689,7 @@ class FileEstimator(Estimator):
 
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, _graph_base_url())
+                            relative_url = get_relative_url(next_url, graph_base_url)
                             pending_next_items.append({
                                 "siteId": site_id,
                                 "url": relative_url
@@ -721,7 +714,7 @@ class FileEstimator(Estimator):
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
                 for batch in batches:
-                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
                     
@@ -732,7 +725,7 @@ class FileEstimator(Estimator):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
                     batch = next_batch_id_to_batch_map[batch_id]
-                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", _graph_base_url(), failures, False, progress_callback=local_progress_callback))
+                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", graph_base_url, failures, False, progress_callback=local_progress_callback))
                     
                 pending_next_items = new_pending_next_items
 
@@ -767,7 +760,7 @@ class FileEstimator(Estimator):
     ):
         try:
             sites = []
-            url = f"{_graph_base_url()}/sites?$select=id,webUrl,isPersonalSite,parentReference&$top=999"
+            url = f"{get_cloud_profile().graph_base_url}/sites?$select=id,webUrl,isPersonalSite,parentReference&$top=999"
             token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
             token = token_data["token"]
             session = self.url_invoker.token_manager.get_session()
@@ -917,6 +910,7 @@ class FileEstimator(Estimator):
         failures: List[Dict[str, str]]
     ): 
         try:
+            graph_beta_url = get_cloud_profile().graph_beta_url
             recycle_bin_url = "/sites/{siteId}/recycleBin/items?$top=999&$select=size"
             batches = create_batches(recycle_bin_url, [{"siteId": site_id} for site_id in site_ids], self.config.parallel_batches, True)
 
@@ -924,7 +918,7 @@ class FileEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_beta_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -964,7 +958,7 @@ class FileEstimator(Estimator):
 
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, _graph_beta_url())
+                            relative_url = get_relative_url(next_url, graph_beta_url)
                             pending_next_items.append({
                                 "siteId": site_id,
                                 "url": relative_url
@@ -989,7 +983,7 @@ class FileEstimator(Estimator):
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
                 for batch in batches:
-                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_beta_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
                     
@@ -1002,7 +996,7 @@ class FileEstimator(Estimator):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
                     batch = next_batch_id_to_batch_map[batch_id]
-                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", _graph_beta_url(), failures, False, local_progress_callback))
+                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", graph_beta_url, failures, False, local_progress_callback))
                     
                 pending_next_items = new_pending_next_items
 
@@ -1029,6 +1023,7 @@ class FileEstimator(Estimator):
         failures: List[Dict[str, str]]
     ) -> int:
         try:
+            graph_base_url = get_cloud_profile().graph_base_url
             list_url = "/sites/{siteId}/lists?$select=id&$top=999"
             batches = create_batches(list_url, [{"siteId": site_id} for site_id in site_ids], self.config.parallel_batches, True)
 
@@ -1036,7 +1031,7 @@ class FileEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -1076,7 +1071,7 @@ class FileEstimator(Estimator):
 
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, _graph_base_url())
+                            relative_url = get_relative_url(next_url, graph_base_url)
                             pending_next_items.append({
                                 "siteId": site_id,
                                 "url": relative_url
@@ -1101,7 +1096,7 @@ class FileEstimator(Estimator):
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
                 for batch in batches:
-                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
                     
@@ -1114,7 +1109,7 @@ class FileEstimator(Estimator):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
                     batch = next_batch_id_to_batch_map[batch_id]
-                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", _graph_base_url(), failures, False, local_progress_callback))
+                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", graph_base_url, failures, False, local_progress_callback))
                     
                 pending_next_items = new_pending_next_items
 
@@ -1150,7 +1145,7 @@ class FileEstimator(Estimator):
         """
         licenses = []
         fetch_error = None
-        url = f"{_graph_base_url()}/subscribedSkus?$select=prepaidUnits,consumedUnits,servicePlans,appliesTo"
+        url = f"{get_cloud_profile().graph_base_url}/subscribedSkus?$select=prepaidUnits,consumedUnits,servicePlans,appliesTo"
         token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
         token = token_data["token"]
         session = self.url_invoker.token_manager.get_session()
@@ -1277,6 +1272,7 @@ class FileEstimator(Estimator):
                             if filtered_dls:
                                 resp["body"]["value"] = filtered_dls
 
+            graph_base_url = get_cloud_profile().graph_base_url
             drive_url = "/sites/{siteId}/drives?$select=id,name,driveType,webUrl&$top=999"
             batches = create_batches(drive_url, [{"siteId": site_id} for site_id in site_ids], self.config.parallel_batches, True)
 
@@ -1284,7 +1280,7 @@ class FileEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -1325,7 +1321,7 @@ class FileEstimator(Estimator):
 
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, _graph_base_url())
+                            relative_url = get_relative_url(next_url, graph_base_url)
                             pending_next_items.append({
                                 "siteId": site_id,
                                 "url": relative_url
@@ -1350,7 +1346,7 @@ class FileEstimator(Estimator):
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
                 for batch in batches:
-                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
                     
@@ -1365,7 +1361,7 @@ class FileEstimator(Estimator):
                     batch = next_batch_id_to_batch_map[batch_id]
                     batch_responses_map = get_batch_responses_map(responses, self.logger)
                     filter_system_dls_for_one_drive(responses, batch, batch_responses_map)
-                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", _graph_base_url(), failures, False, local_progress_callback))
+                    new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", graph_base_url, failures, False, local_progress_callback))
                     
                 pending_next_items = new_pending_next_items
 
@@ -1404,7 +1400,7 @@ class FileEstimator(Estimator):
             return
 
         try:
-            url = f"{_graph_base_url()}/drives/{drive_id}/items/{item_id}/content"
+            url = f"{get_cloud_profile().graph_base_url}/drives/{drive_id}/items/{item_id}/content"
             
             token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
             token = token_data["token"]
@@ -1457,6 +1453,7 @@ class FileEstimator(Estimator):
             return
 
         try:
+            graph_base_url = get_cloud_profile().graph_base_url
             url = f"/drives/{drive_id}/items/{item_id}/versions?$select=size,id"
             is_first_page = True
             
@@ -1468,7 +1465,7 @@ class FileEstimator(Estimator):
                     "headers": {}
                 }
                 batch = [req]
-                responses = self.url_invoker.invoke(_graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                responses = self.url_invoker.invoke(graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 
                 if not responses:
                     break
@@ -1501,7 +1498,7 @@ class FileEstimator(Estimator):
 
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
-                        url = get_relative_url(next_url, _graph_base_url())
+                        url = get_relative_url(next_url, graph_base_url)
                     else:
                         url = None
 
@@ -1582,6 +1579,7 @@ class FileEstimator(Estimator):
             self.encryption_executor = ThreadPoolExecutor(max_workers=self.config.concurrency)
 
         try:
+            graph_base_url = get_cloud_profile().graph_base_url
             # use delta api to fetch the folders
             delta_api = "/drives/{driveId}/root/delta?$top=1000&$select=id,parentReference,name,webUrl,folder,file,remoteItem,size"
             batches = create_batches(delta_api, [{"driveId": drive_id} for drive_id in drive_ids], self.config.parallel_batches, True)
@@ -1590,7 +1588,7 @@ class FileEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -1715,7 +1713,7 @@ class FileEstimator(Estimator):
 
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, _graph_base_url())
+                            relative_url = get_relative_url(next_url, graph_base_url)
                             pending_next_items.append({
                                 "driveId": drive_id,
                                 "url": relative_url
@@ -1740,7 +1738,7 @@ class FileEstimator(Estimator):
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
                 for batch in batches:
-                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, _graph_base_url(), batch, self.logger, self.stop_event, self.get_resource_type())
+                    next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, graph_base_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
 
@@ -1755,7 +1753,7 @@ class FileEstimator(Estimator):
                     batch = next_batch_id_to_batch_map[batch_id]
                     new_pending_next_items.extend(
                         process_pagination_responses(
-                            batch, responses, drive_to_resp_map, "driveId", _graph_base_url(),
+                            batch, responses, drive_to_resp_map, "driveId", graph_base_url,
                             failures, False, local_progress_callback, store_responses=False
                         )
                     )
@@ -2248,7 +2246,7 @@ class FileEstimator(Estimator):
         
         def fetch_drives_ids(email):
             try:
-                url = f"{_graph_base_url()}/users/{email}/drives?$select=sharePointIds"
+                url = f"{get_cloud_profile().graph_base_url}/users/{email}/drives?$select=sharePointIds"
                 
                 attempts = 0
                 max_attempts = self.config.retries + 1
@@ -2321,7 +2319,7 @@ class FileEstimator(Estimator):
                 if path.endswith("/"):
                     path = path[:-1]
                 
-                url = f"{_graph_base_url()}/sites/{hostname}:{path}?$select=id,isPersonalSite"
+                url = f"{get_cloud_profile().graph_base_url}/sites/{hostname}:{path}?$select=id,isPersonalSite"
                 
                 attempts = 0
                 max_attempts = self.config.retries + 1
