@@ -1,4 +1,46 @@
+from util.cloud_environment import get_cloud_profile
 from util.constants import *
+
+CLOUD_CHANGE_HINT = "To change the cloud, use ← Back to Selector."
+
+
+def build_cloud_info_row(parent, ctk, profile=None):
+  """Renders the read-only Cloud row at the top of a credentials card."""
+  active_profile = get_cloud_profile() if profile is None else profile
+
+  row = ctk.CTkFrame(parent, fg_color="transparent")
+  row.pack(fill="x", pady=(0, 10))
+
+  ctk.CTkLabel(
+      row,
+      text="Cloud",
+      width=100,
+      anchor="w",
+      text_color=COLOR_TEXT_SUB,
+  ).pack(side="left", anchor="n", pady=(2, 0))
+
+  info_col = ctk.CTkFrame(row, fg_color="transparent")
+  info_col.pack(side="left", fill="x", expand=True)
+
+  ctk.CTkLabel(
+      info_col,
+      text=active_profile.summary_text,
+      font=FONT_BODY_BOLD,
+      text_color=COLOR_TEXT_MAIN,
+      anchor="w",
+      justify="left",
+      wraplength=700,
+  ).pack(anchor="w")
+
+  ctk.CTkLabel(
+      info_col,
+      text=CLOUD_CHANGE_HINT,
+      font=FONT_BODY_SMALL,
+      text_color=COLOR_TEXT_SUB,
+      anchor="w",
+      justify="left",
+  ).pack(anchor="w")
+
 
 def build_configuration_view(self, ctk):
   """Builds the Configuration View."""
@@ -65,11 +107,13 @@ def build_mail_input_frame(self, ctk):
   inner_pad = ctk.CTkFrame(inputs_frame, fg_color="transparent")
   inner_pad.pack(fill="x", padx=15, pady=15)
 
+  build_cloud_info_row(inner_pad, ctk)
   self.create_entry(inner_pad, "Tenant ID", self.tenant_id)
   self.create_entry(inner_pad, "Client ID", self.client_ids)
   self.create_entry(inner_pad, "Client Secret", self.client_secrets, show="*")
 
 def build_eo_resource_checkbox_list(self, ctk):
+  profile = get_cloud_profile()
   ctk.CTkLabel(
       self.adv_frame,
       text="Scan Settings",
@@ -85,6 +129,7 @@ def build_eo_resource_checkbox_list(self, ctk):
       corner_radius=4,
       fg_color=COLOR_PRIMARY,
       border_color=COLOR_TEXT_SUB,
+      state="normal" if profile.supports_contacts else "disabled",
   ).pack(side="left", padx=10)
   ctk.CTkCheckBox(
       scan_options_frame,
@@ -118,6 +163,7 @@ def build_eo_resource_checkbox_list(self, ctk):
       corner_radius=4,
       fg_color=COLOR_PRIMARY,
       border_color=COLOR_TEXT_SUB,
+      state="normal" if profile.supports_in_place_archives else "disabled",
   ).pack(side="left", padx=10)
   ctk.CTkCheckBox(
       scan_options_frame,
@@ -140,7 +186,18 @@ def build_eo_resource_checkbox_list(self, ctk):
       text="* Only root contacts are scanned.",
       font=FONT_BODY_SMALL,
       text_color=COLOR_TEXT_SUB,
-  ).pack(anchor="w", padx=25, pady=(2, 5))
+  ).pack(
+      anchor="w",
+      padx=25,
+      pady=(2, 0 if profile.unavailable_data_note else 5),
+  )
+  if profile.unavailable_data_note:
+    ctk.CTkLabel(
+        self.adv_frame,
+        text=profile.unavailable_data_note,
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_TEXT_SUB,
+    ).pack(anchor="w", padx=25, pady=(0, 5))
 
 def build_eo_additional_settings(self, ctk):
   ctk.CTkLabel(
