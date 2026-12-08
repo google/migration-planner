@@ -26,7 +26,7 @@ from typing import Any, Callable
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from util.constants import TOKEN_URL_TEMPLATE
+from util.cloud_environment import get_cloud_profile
 
 
 logger = logging.getLogger(__name__)
@@ -116,13 +116,14 @@ class TokenManager:
   def authenticate_all(self, current_logger: Callable[[str], None] = None, required_scopes: list[str] | None = None) -> None:   # backward compatibility
     """Authenticates all configured applications and validates scopes."""
     self.log_msg("info", f"Signing in {len(self.apps)} app(s) to Microsoft Entra ID...", current_logger)
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    profile = get_cloud_profile()
+    url = profile.token_url_template.format(self.tenant_id)
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
     for client_id, client_secret in self.apps:
       data = {
           "client_id": client_id,
-          "scope": "https://graph.microsoft.com/.default",
+          "scope": profile.graph_scope,
           "client_secret": client_secret,
           "grant_type": "client_credentials",
       }
@@ -193,11 +194,12 @@ class TokenManager:
       self.log_msg("error", "Attempted refresh without internal stored secret.", current_logger)
       return False
 
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    profile = get_cloud_profile()
+    url = profile.token_url_template.format(self.tenant_id)
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     data = {
         "client_id": client_id,
-        "scope": "https://graph.microsoft.com/.default",
+        "scope": profile.graph_scope,
         "client_secret": secret,
         "grant_type": "client_credentials",
     }
