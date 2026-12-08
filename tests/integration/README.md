@@ -16,6 +16,7 @@ call.
 | `files_test` | Files planner on a SharePoint site and a OneDrive user, in deep scan and shallow scan | Yes |
 | `failure_handling_test` | Scans made to fail on purpose: a wrong client secret, and a shallow scan without a registered certificate | Yes |
 | `redaction_test` | The placeholder replacement described under "What the tests print" | No |
+| `ci_setup_test` | The CI setup script | No |
 
 ## What each scan test checks
 
