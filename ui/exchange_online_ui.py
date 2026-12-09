@@ -75,7 +75,9 @@ class MigrationEstimatorTool(ctk.CTk):
         value=profile.supports_in_place_archives
     )
     self.scan_shared_mail_boxes = ctk.BooleanVar(value=True)
-    self.scan_group_mail_boxes = ctk.BooleanVar(value=True)
+    self.scan_group_mail_boxes = ctk.BooleanVar(
+        value=profile.supports_group_mailboxes
+    )
     self.concurrency = ctk.IntVar(value=10)
     self.load_multiplier = ctk.IntVar(value=1)
     self.retries = ctk.IntVar(value=MAX_RETRIES)
@@ -1550,7 +1552,10 @@ class MigrationEstimatorTool(ctk.CTk):
             and profile.supports_in_place_archives
         ),
         scan_shared_mail_boxes=self.scan_shared_mail_boxes.get(),
-        scan_group_mail_boxes=self.scan_group_mail_boxes.get(),
+        scan_group_mail_boxes=(
+            self.scan_group_mail_boxes.get()
+            and profile.supports_group_mailboxes
+        ),
         concurrency=self.concurrency.get(),
         load_multiplier=self.load_multiplier.get(),
         retries=self.retries.get(),
@@ -2785,7 +2790,8 @@ class MigrationEstimatorTool(ctk.CTk):
       in_place_archive_estimator = self.factory.get_in_place_archive_estimator(use_delta_api=True, hard_reset=False, use_for_eta_calc=True)
     if ENABLE_SHARED_MAILBOX_ETA:
       shared_mail_box_estimator = self.factory.get_shared_mailbox_estimator()
-    if ENABLE_GROUP_MAILBOX_ETA:
+    group_mail_box_estimator = None
+    if ENABLE_GROUP_MAILBOX_ETA and config.scan_group_mail_boxes:
       group_mail_box_estimator = self.factory.get_group_mailbox_estimator(hard_reset=True)
 
     def get_batch_eta(subset_df):
@@ -2855,7 +2861,7 @@ class MigrationEstimatorTool(ctk.CTk):
           }
         )
       eta_group_mail_box = 0.0
-      if ENABLE_GROUP_MAILBOX_ETA:
+      if ENABLE_GROUP_MAILBOX_ETA and group_mail_box_estimator is not None:
         eta_group_mail_box = group_mail_box_estimator.calculate_migration_eta(
           {
             "item_counts": subset_df["Group Post Count"].tolist(),
@@ -2870,7 +2876,7 @@ class MigrationEstimatorTool(ctk.CTk):
         in_place_archive_estimator.shutdown()
       if ENABLE_SHARED_MAILBOX_ETA:
         shared_mail_box_estimator.shutdown()
-      if ENABLE_GROUP_MAILBOX_ETA:
+      if ENABLE_GROUP_MAILBOX_ETA and group_mail_box_estimator is not None:
         group_mail_box_estimator.shutdown()
 
       return max(eta_email, eta_calendar + eta_contact, eta_in_place_archive, eta_shared_mail_box, eta_group_mail_box)

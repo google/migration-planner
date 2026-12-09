@@ -45,6 +45,7 @@ class CloudProfilesTest(unittest.TestCase):
     self.assertEqual(profile.azure_portal, "Microsoft Azure portal")
     self.assertTrue(profile.supports_in_place_archives)
     self.assertTrue(profile.supports_contacts)
+    self.assertTrue(profile.supports_group_mailboxes)
     self.assertFalse(profile.teams_reports_beta_only)
     self.assertEqual(profile.unavailable_data_note, "")
     self.assertEqual(
@@ -76,10 +77,12 @@ class CloudProfilesTest(unittest.TestCase):
     )
     self.assertFalse(profile.supports_in_place_archives)
     self.assertFalse(profile.supports_contacts)
+    self.assertFalse(profile.supports_group_mailboxes)
     self.assertTrue(profile.teams_reports_beta_only)
     self.assertEqual(
         profile.unavailable_data_note,
-        "* In-Place Archives and Contacts aren't available for GCC High.",
+        "* In-Place Archives, Contacts, and Group Mailboxes aren't available"
+        " for GCC High.",
     )
     self.assertEqual(
         profile.token_url_template.format("tenant-123"),

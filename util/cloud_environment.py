@@ -43,6 +43,7 @@ class CloudProfile:
   azure_portal: str  # Named in the certificate upload dialog.
   supports_in_place_archives: bool  # The Graph beta archive APIs exist.
   supports_contacts: bool  # Contacts can be migrated for this cloud.
+  supports_group_mailboxes: bool  # Group mailboxes can be migrated for this cloud.
   teams_reports_beta_only: bool  # Teams activity reports exist only in beta.
   unavailable_data_note: str  # Shown under the Exchange scan settings.
 
@@ -87,6 +88,7 @@ CLOUD_PROFILES: dict[CloudEnvironment, CloudProfile] = {
         azure_portal="Microsoft Azure portal",
         supports_in_place_archives=True,
         supports_contacts=True,
+        supports_group_mailboxes=True,
         teams_reports_beta_only=False,
         unavailable_data_note="",
     ),
@@ -98,9 +100,11 @@ CLOUD_PROFILES: dict[CloudEnvironment, CloudProfile] = {
         azure_portal="Azure Government portal (portal.azure.us)",
         supports_in_place_archives=False,
         supports_contacts=False,
+        supports_group_mailboxes=False,
         teams_reports_beta_only=True,
         unavailable_data_note=(
-            "* In-Place Archives and Contacts aren't available for GCC High."
+            "* In-Place Archives, Contacts, and Group Mailboxes aren't"
+            " available for GCC High."
         ),
     ),
 }

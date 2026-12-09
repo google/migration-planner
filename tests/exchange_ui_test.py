@@ -146,7 +146,7 @@ class CloudInfoRowTest(unittest.TestCase):
 
 
 class ExchangeFeatureGatingTest(unittest.TestCase):
-  """Covers disabling Contacts & In-Place Archives under GCC High."""
+  """Covers disabling Contacts, In-Place Archives, and Group Mailboxes under GCC High."""
 
   def _make_checkbox_tool(self):
     return types.SimpleNamespace(
@@ -178,6 +178,7 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
     }
     self.assertEqual(checkboxes["Contacts"], "normal")
     self.assertEqual(checkboxes["In-Place Archives"], "normal")
+    self.assertEqual(checkboxes["Group Mailboxes"], "normal")
     self.assertEqual(checkboxes["Emails"], "disabled")
 
     label_texts = [
@@ -209,7 +210,7 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
     self.assertEqual(checkboxes["Calendars"], "normal")
     self.assertEqual(checkboxes["Encrypted Emails"], "normal")
     self.assertEqual(checkboxes["Shared Mails"], "normal")
-    self.assertEqual(checkboxes["Group Mailboxes"], "normal")
+    self.assertEqual(checkboxes["Group Mailboxes"], "disabled")
 
     label_texts = [
         w.kwargs.get("text") for w in fake_ctk.widgets if w.kind == "CTkLabel"
@@ -236,6 +237,8 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
 
     self.assertFalse(tool.scan_contact.get())
     self.assertFalse(tool.scan_in_place_archives.get())
+    self.assertFalse(tool.scan_group_mail_boxes.get())
+    self.assertTrue(tool.scan_shared_mail_boxes.get())
     self.assertTrue(tool.scan_email.get())
     self.assertTrue(tool.scan_calendar.get())
 
@@ -260,10 +263,12 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
 
     self.assertTrue(commercial_cfg.scan_contact)
     self.assertTrue(commercial_cfg.scan_in_place_archives)
+    self.assertTrue(commercial_cfg.scan_group_mail_boxes)
 
-    # Even if UI vars were True, GCC High forces both flags to False.
+    # Even if UI vars were True, GCC High forces unsupported flags to False.
     tool.scan_contact.set(True)
     tool.scan_in_place_archives.set(True)
+    tool.scan_group_mail_boxes.set(True)
     with mock.patch.dict(
         os.environ,
         {CLOUD_ENVIRONMENT_ENV_VAR: CloudEnvironment.GCC_HIGH.value},
@@ -273,8 +278,62 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
 
     self.assertFalse(gcc_cfg.scan_contact)
     self.assertFalse(gcc_cfg.scan_in_place_archives)
+    self.assertFalse(gcc_cfg.scan_group_mail_boxes)
+    self.assertTrue(gcc_cfg.scan_shared_mail_boxes)
     self.assertTrue(gcc_cfg.scan_email)
     self.assertTrue(gcc_cfg.scan_calendar)
+
+  def test_calculate_migration_batches_respects_scan_group_mail_boxes(self):
+    for enabled in (False, True):
+      with self.subTest(scan_group_mail_boxes=enabled):
+        tool = exchange_online_ui.MigrationEstimatorTool.__new__(
+            exchange_online_ui.MigrationEstimatorTool
+        )
+        tool.eta_min_users = _StubVar(1)
+        tool.eta_max_users = _StubVar(10)
+        tool.parallel_batches = _StubVar(1)
+        tool.eta_max_batches = _StubVar(5)
+        tool.log_msg = mock.Mock()
+        tool.format_eta = lambda hours: f"{hours:.1f}h"
+        tool._get_scan_configuration = mock.Mock(
+            return_value=types.SimpleNamespace(
+                scan_in_place_archives=False,
+                scan_group_mail_boxes=enabled,
+            )
+        )
+        factory = mock.Mock()
+        for getter in (
+            factory.get_in_place_archive_estimator,
+            factory.get_shared_mailbox_estimator,
+            factory.get_group_mailbox_estimator,
+        ):
+          getter.return_value = mock.Mock(
+              calculate_migration_eta=mock.Mock(return_value=0.0)
+          )
+        tool.factory = factory
+
+        df = pd.DataFrame([
+            {
+                "User": "alice@contoso.us",
+                "Email Count": 100,
+                "Encrypted Email Count": 0,
+                "Contact Count": 0,
+                "Event Count": 10,
+                "In Place Archive Count": 0,
+                "Shared Mail Count": 0,
+                "Group Post Count": 50,
+                "Group Thread Count": 5,
+            }
+        ])
+        _, batches, _, _ = tool.calculate_migration_batches(df)
+
+        self.assertEqual(len(batches), 1)
+        if enabled:
+          factory.get_group_mailbox_estimator.assert_called_once_with(
+              hard_reset=True
+          )
+        else:
+          factory.get_group_mailbox_estimator.assert_not_called()
 
   def test_execute_migration_scan_logs_active_cloud_environment(self):
     logs = []
