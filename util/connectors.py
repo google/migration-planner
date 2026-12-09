@@ -1,6 +1,7 @@
 import random
 import threading
 
+from util import redactor
 from util.auth_manager import TokenManager
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
@@ -264,7 +265,10 @@ class UrlInvoker():
                     current_try -= 1
                     continue
                 else:
-                    logger(f"Batch failed with {resp.status_code}: {resp.text}")
+                    logger(
+                        f"Batch failed with {resp.status_code}:"
+                        f" {redactor.format_http_error(resp)}"
+                    )
                     break
             except Exception as e:
                 logger(

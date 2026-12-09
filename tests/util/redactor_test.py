@@ -93,6 +93,15 @@ class RedactorTest(unittest.TestCase):
     self.assertNotIn("fabrikam-my.sharepoint.com", sanitized)
     self.assertIn("https://<TENANT>/personal/<USER>/Documents", sanitized)
 
+  def test_sanitize_pii_masks_whole_address_on_registered_tenant_domain(self):
+    redactor.register_context(sites=["https://contoso.sharepoint.com"])
+    sanitized = redactor.sanitize_pii(
+        "user john.doe@contoso.onmicrosoft.com guest"
+        " jane_example.com#EXT#@contoso.onmicrosoft.com path"
+        " /users/john.doe%40contoso.onmicrosoft.com/drive"
+    )
+    self.assertEqual(sanitized, "user <USER> guest <USER> path /users/<USER>/drive")
+
   def test_sanitize_pii_redacts_all_registered_client_ids(self):
     cid1 = "aaaaaaaa-1111-1111-1111-111111111111"
     cid2 = "bbbbbbbb-2222-2222-2222-222222222222"

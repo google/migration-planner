@@ -238,13 +238,16 @@ class RuntimeRedactor:
     """Sanitizes secrets plus tenant identifiers, emails, UPNs, URLs, and home paths."""
     result = self.sanitize_secrets(text)
 
+    # Mask whole addresses first. Replacing the tenant domain beforehand would
+    # leave 'name@<TENANT>', which no longer looks like an address.
+    result = _EMAIL_RE.sub(USER, result)
+
     context_redact = self._get_pii_context_fn()
     if context_redact is not None:
       result = context_redact(result)
 
     result = _ONEDRIVE_PATH_RE.sub(rf"\1{USER}", result)
     result = _SITE_PATH_RE.sub(rf"\1{SITE}", result)
-    result = _EMAIL_RE.sub(USER, result)
     result = _M365_HOST_RE.sub(TENANT, result)
 
     home = os.path.expanduser("~")
