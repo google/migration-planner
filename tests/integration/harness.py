@@ -124,14 +124,13 @@ def credentials() -> Optional[Dict[str, str]]:
   return values if all(values.values()) else None
 
 
-def input_csv(workload: Workload, file_name: str) -> str:
-  """Returns the path of the CSV file a test starts its scan with.
-
-  The file is looked up in tests/integration/inputs/ (constants.INPUT_DIR).
+def _inputs_file(workload: Workload, file_name: str, how_to_create: str) -> str:
+  """Returns the path of a file in tests/integration/inputs/ (constants.INPUT_DIR).
 
   Args:
     workload: The planner under test. Only used to name it in the messages.
-    file_name: One of the *_INPUT file names in constants.
+    file_name: The name of the file.
+    how_to_create: What to tell a person whose folder does not hold the file.
 
   Raises:
     AssertionError: the credentials are not set, or the folder does not hold
@@ -145,11 +144,46 @@ def input_csv(workload: Workload, file_name: str) -> str:
     )
   path = os.path.join(constants.INPUT_DIR, file_name)
   if not os.path.exists(path):
-    raise AssertionError(
-        f"The {workload.value} tests need tests/integration/inputs/{file_name}. Copy "
-        f"tests/integration/example_inputs/{file_name} there and replace its entry."
-    )
+    raise AssertionError(f"The {workload.value} tests need tests/integration/inputs/{file_name}. {how_to_create}")
   return path
+
+
+def input_csv(workload: Workload, file_name: str) -> str:
+  """Returns the path of the CSV file a test starts its scan with.
+
+  Args:
+    workload: The planner under test.
+    file_name: One of the *_INPUT file names in constants.
+
+  Raises:
+    AssertionError: see _inputs_file().
+  """
+  return _inputs_file(
+      workload, file_name, f"Copy tests/integration/example_inputs/{file_name} there and replace its entry."
+  )
+
+
+def expected_csv(workload: Workload, file_name: str) -> str:
+  """Returns the path of the CSV file that holds the values a report must have.
+
+  The file is a copy of the planner's report from a scan whose numbers were
+  checked, cut down to the column that identifies a row and the columns to
+  compare. It only stays right while the scanned mailbox or site does not
+  change.
+
+  Args:
+    workload: The planner under test.
+    file_name: One of the *_EXPECTED file names in constants.
+
+  Raises:
+    AssertionError: see _inputs_file().
+  """
+  return _inputs_file(
+      workload,
+      file_name,
+      "It holds the values the planner's report must have. Copy the report of a scan you have checked there "
+      f"and keep the columns to compare; tests/integration/example_inputs/{file_name} shows the format.",
+  )
 
 
 # The temporary folder of each scan run in this session, for _clean_up().
@@ -296,4 +330,44 @@ def suggested_batch_problems(
       problems.append(f"{_safe_name(run, entry)}: {file_name} was not written.")
     elif entry.lower() not in [member[batch_column].lower() for member in read_csv(path)]:
       problems.append(f"{_safe_name(run, entry)}: not listed in {file_name}.")
+  return problems
+
+
+def expected_value_problems(
+    run: PlannerRun, report_rows: List[Dict[str, str]], expected_rows: List[Dict[str, str]], key_column: str
+) -> List[str]:
+  """Describes how the values in the planner's report differ from the expected ones.
+
+  The report must have exactly the rows of the expected values file, and in
+  each row every column of that file must hold the same text. A column the
+  file leaves out is not compared. Rows are matched by key_column, without
+  regard to case, and are named by placeholder only.
+
+  Args:
+    run: The scan.
+    report_rows: The rows of the planner's report.
+    expected_rows: The rows of the expected values file, from expected_csv().
+    key_column: The column that identifies a row, for example "Email Id".
+  """
+  if not expected_rows:
+    return ["The expected values file has no rows."]
+  if key_column not in expected_rows[0]:
+    return [f"The expected values file has no '{key_column}' column."]
+  unmatched = {row[key_column].lower(): row for row in report_rows}
+  problems = []
+  for expected in expected_rows:
+    name = _safe_name(run, expected[key_column])
+    found = unmatched.pop(expected[key_column].lower(), None)
+    if found is None:
+      problems.append(f"{name}: not in the report.")
+      continue
+    for column, value in expected.items():
+      if column == key_column:
+        continue
+      if column not in found:
+        problems.append(f"{name}: the report has no '{column}' column.")
+      elif found[column].strip() != (value or "").strip():
+        problems.append(f"{name}: {column}: expected {run.redact(value or '')}, found {run.redact(found[column])}")
+  for key in unmatched:
+    problems.append(f"{_safe_name(run, key)}: in the report, but not in the expected values file.")
   return problems

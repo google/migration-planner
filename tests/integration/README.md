@@ -2,8 +2,10 @@
 
 These tests run the Migration Planner end to end against a real Microsoft 365
 tenant and check that nothing breaks: the scan completes, and the report and
-batch files are written. They do not check the counts or ETAs the planner
-reports; the unit tests in `tests/` cover those calculations.
+batch files are written. For Exchange and Files they also check that the
+counts in the report equal known values, for a test mailbox and sites that do
+not change. They do not check ETAs; the unit tests in `tests/` cover those
+calculations.
 
 Unlike the rest of `tests/`, they call Microsoft, so they need credentials for a
 test tenant. Without credentials they fail straight away, before any network
@@ -31,6 +33,9 @@ call.
 - The batch CSVs are written with the right header.
 - Every row of the report has a suggested batch, and the batch files list what
   was scanned.
+- Exchange and Files: the report's values equal the expected ones. See
+  "Expected values" below. The Chat scans are left out, because their numbers
+  can change without the test user changing.
 - Shallow scan only: the certificate is accepted and no library failed.
 
 ## Running
@@ -83,6 +88,31 @@ not checked in. `example_inputs/` shows their format, with made-up values.
 - The Chat "Last 6 Months" scan is not limited by the CSV in the same way. It
   estimates from Microsoft's usage reports for the whole tenant, and it needs
   the `Reports.Read.All` permission.
+
+## Expected values
+
+The Exchange and Files tests compare the planner's report with values you
+provide, in these files, also in `tests/integration/inputs/`:
+
+| File | Compared with the report of |
+| --- | --- |
+| `exchange_expected.csv` | The Exchange scan |
+| `files_sharepoint_deep_expected.csv`, `files_sharepoint_shallow_expected.csv` | The deep and the shallow scan of the SharePoint site |
+| `files_onedrive_deep_expected.csv`, `files_onedrive_shallow_expected.csv` | The deep and the shallow scan of the OneDrive user |
+
+To create one, run the planner itself once with the same input CSV and scan
+mode, check the numbers in the report it writes under `outputs/`, and copy that
+report. Keep the first column, which identifies the row, and the columns you
+want compared; delete the others. `example_inputs/` has an example of each. In
+CI the files are written from secrets, like the input CSVs.
+
+- Every column in the file is compared, as text. A column you leave out is not.
+- The report must have exactly the rows of the file.
+- Use a mailbox, site and OneDrive that nobody else changes. One new email or
+  file makes the test fail until the file is updated.
+- A deep and a shallow scan have separate files, because their reports differ:
+  a shallow scan has a `Failed DL Count` column and writes `N/A` where it does
+  not count.
 
 ## What the tests print
 
@@ -176,6 +206,7 @@ run. Both hold the same secrets:
 | `MP_IT_EXCHANGE_USER`, `MP_IT_CHAT_USER`, `MP_IT_ONEDRIVE_USER` | The email address of the user each planner scans |
 | `MP_IT_SHAREPOINT_SITE` | The address of the site the Files planner scans |
 | `MP_IT_CERTIFICATE_PEM_B64`, `MP_IT_PASSKEY_PFX_B64` | The two shallow scan certificate files, base64-encoded |
+| `MP_IT_EXCHANGE_EXPECTED`, `MP_IT_SHAREPOINT_DEEP_EXPECTED`, `MP_IT_SHAREPOINT_SHALLOW_EXPECTED`, `MP_IT_ONEDRIVE_DEEP_EXPECTED`, `MP_IT_ONEDRIVE_SHALLOW_EXPECTED` | The text of each expected values file |
 
 `ci_setup.py` writes the input CSV files and the certificate files from those
 secrets before the tests: the CSVs into `tests/integration/inputs/`, and the

@@ -80,6 +80,17 @@ class ExchangeScanTest(unittest.TestCase):
         problems, [], "A mailbox in the report has no suggested batch, or its batch file does not list it."
     )
 
+  def test_report_has_the_expected_values(self):
+    """The report's counts equal the ones in exchange_expected.csv.
+
+    This needs a test mailbox whose contents do not change.
+    """
+    expected_path = harness.expected_csv(harness.Workload.EXCHANGE, constants.EXCHANGE_EXPECTED)
+    problems = harness.expected_value_problems(
+        self.run_, self._report_rows(), harness.read_csv(expected_path), constants.EXCHANGE_EMAIL_COLUMN
+    )
+    self.assertEqual(problems, [], "The report's values differ from the expected ones.")
+
 
 if __name__ == "__main__":
   unittest.main()

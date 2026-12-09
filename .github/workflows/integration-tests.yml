@@ -99,6 +99,11 @@ jobs:
           MP_IT_ONEDRIVE_USER: ${{ secrets.MP_IT_ONEDRIVE_USER }}
           MP_IT_CERTIFICATE_PEM_B64: ${{ secrets.MP_IT_CERTIFICATE_PEM_B64 }}
           MP_IT_PASSKEY_PFX_B64: ${{ secrets.MP_IT_PASSKEY_PFX_B64 }}
+          MP_IT_EXCHANGE_EXPECTED: ${{ secrets.MP_IT_EXCHANGE_EXPECTED }}
+          MP_IT_SHAREPOINT_DEEP_EXPECTED: ${{ secrets.MP_IT_SHAREPOINT_DEEP_EXPECTED }}
+          MP_IT_SHAREPOINT_SHALLOW_EXPECTED: ${{ secrets.MP_IT_SHAREPOINT_SHALLOW_EXPECTED }}
+          MP_IT_ONEDRIVE_DEEP_EXPECTED: ${{ secrets.MP_IT_ONEDRIVE_DEEP_EXPECTED }}
+          MP_IT_ONEDRIVE_SHALLOW_EXPECTED: ${{ secrets.MP_IT_ONEDRIVE_SHALLOW_EXPECTED }}
 
       # Only this step is given the client secret.
       - name: Run the integration tests

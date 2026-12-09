@@ -50,6 +50,13 @@ class CiSetupTest(unittest.TestCase):
     self.assertEqual(rows(constants.SHAREPOINT_INPUT), [{"Entity": "https://contoso.sharepoint.com/sites/TestSite"}])
     self.assertEqual(rows(constants.ONEDRIVE_INPUT), [{"Entity": "drive.user@contoso.onmicrosoft.com"}])
 
+  def test_writes_each_expected_values_file_as_given(self):
+    """Each expected values file holds the text of its variable."""
+    self._prepare()
+    for variable, file_name in constants.CI_EXPECTED_VARIABLES.items():
+      with open(os.path.join(self.input_dir, file_name), encoding="utf-8") as f:
+        self.assertEqual(f.read(), constants.CI_TEST_ENVIRONMENT[variable], file_name)
+
   def test_writes_certificate_files_unchanged_into_the_planners_folder(self):
     """Both files land in certificate/<tenant>_<client>/, byte for byte as given."""
     self._prepare()

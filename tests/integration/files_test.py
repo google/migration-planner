@@ -118,6 +118,18 @@ class _FilesScanTest:
         for row in harness.read_csv(os.path.join(folder, name))
     ]
 
+  def test_report_has_the_expected_values(self):
+    """The report's counts equal the ones in the expected values file for this scan.
+
+    This needs a test site, or OneDrive, whose contents do not change.
+    """
+    file_name = constants.FILES_EXPECTED[(self.INPUT_FILE, self.SHALLOW)]
+    expected_path = harness.expected_csv(harness.Workload.FILES, file_name)
+    problems = harness.expected_value_problems(
+        self.run_, self._report_rows(), harness.read_csv(expected_path), constants.FILES_SITE_COLUMN
+    )
+    self.assertEqual(problems, [], "The report's values differ from the expected ones.")
+
 
 class _FilesShallowScanTest(_FilesScanTest):
   """The same scan and checks in shallow scan mode, plus the check only it has."""

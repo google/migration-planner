@@ -18,7 +18,7 @@ name the test tenant, and the certificate holds a private key. CI keeps the
 user and site to scan and the certificate as secrets, and passes them to this
 script in environment variables. The script writes the files where the tests
 and the planner read them:
-  - the input CSVs into tests/integration/inputs/;
+  - the input CSVs and the expected values files into tests/integration/inputs/;
   - the certificate into certificate/<tenant>_<client>/, the planner's folder.
 Neither folder is checked in.
 
@@ -56,7 +56,12 @@ def prepare(environ: Mapping[str, str], input_dir: str, certificate_root: str) -
       certificate outside the certificate/ folder. The message names the
       variable and never its value.
   """
-  needed = (*constants.CI_ENTRY_VARIABLES, *constants.CI_CERTIFICATE_VARIABLES, *constants.CI_ID_VARIABLES)
+  needed = (
+      *constants.CI_ENTRY_VARIABLES,
+      *constants.CI_EXPECTED_VARIABLES,
+      *constants.CI_CERTIFICATE_VARIABLES,
+      *constants.CI_ID_VARIABLES,
+  )
   missing = sorted(name for name in needed if not environ.get(name, "").strip())
   if missing:
     raise SetupError("These variables are not set: " + ", ".join(missing))
@@ -69,6 +74,10 @@ def prepare(environ: Mapping[str, str], input_dir: str, certificate_root: str) -
       header, example_row = list(csv.reader(f))[:2]
     with open(os.path.join(input_dir, file_name), "w", newline="", encoding="utf-8") as f:
       csv.writer(f).writerows([header, [environ[variable].strip()] + example_row[1:]])
+  for variable, file_name in constants.CI_EXPECTED_VARIABLES.items():
+    # Each expected values file is written as the variable holds it.
+    with open(os.path.join(input_dir, file_name), "w", newline="", encoding="utf-8") as f:
+      f.write(environ[variable].strip() + "\n")
 
   # The planner reads its certificate from certificate/<tenant>_<client>/.
   tenant_id, client_id = (environ[name].strip() for name in constants.CI_ID_VARIABLES)

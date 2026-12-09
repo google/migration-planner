@@ -139,6 +139,8 @@ EXCHANGE_EMAIL_COLUMN = "Email Id"
 # The folder of batch files inside the output folder, and their one column.
 EXCHANGE_BATCH_FOLDER = "suggested batches"
 EXCHANGE_BATCH_HEADER = ["Source Exchange Email"]
+# The file, next to the input CSV, that holds the values the report must have.
+EXCHANGE_EXPECTED = "exchange_expected.csv"
 
 # ---------------------------------------------------------------------------
 # Teams and Chat planner
@@ -191,6 +193,16 @@ FILES_INPUT_OPTIONS = {
     SHAREPOINT_INPUT: {"include_team_sites": True, "include_personal_sites": False},
     ONEDRIVE_INPUT: {"include_team_sites": False, "include_personal_sites": True},
 }
+# The file that holds the values the report must have, for each input file and
+# scan mode: (input file, shallow scan). A deep and a shallow scan each have
+# their own, because their reports differ: a shallow scan has one more column
+# and writes N/A where it does not count.
+FILES_EXPECTED = {
+    (SHAREPOINT_INPUT, False): "files_sharepoint_deep_expected.csv",
+    (SHAREPOINT_INPUT, True): "files_sharepoint_shallow_expected.csv",
+    (ONEDRIVE_INPUT, False): "files_onedrive_deep_expected.csv",
+    (ONEDRIVE_INPUT, True): "files_onedrive_shallow_expected.csv",
+}
 
 # ---------------------------------------------------------------------------
 # CI setup (ci_setup)
@@ -209,6 +221,14 @@ CI_ENTRY_VARIABLES = {
 CI_CERTIFICATE_VARIABLES = {
     "MP_IT_CERTIFICATE_PEM_B64": "certificate.pem",
     "MP_IT_PASSKEY_PFX_B64": "passkey.pfx",
+}
+# The variable that holds the text of an expected values file, and that file.
+CI_EXPECTED_VARIABLES = {
+    "MP_IT_EXCHANGE_EXPECTED": EXCHANGE_EXPECTED,
+    "MP_IT_SHAREPOINT_DEEP_EXPECTED": FILES_EXPECTED[(SHAREPOINT_INPUT, False)],
+    "MP_IT_SHAREPOINT_SHALLOW_EXPECTED": FILES_EXPECTED[(SHAREPOINT_INPUT, True)],
+    "MP_IT_ONEDRIVE_DEEP_EXPECTED": FILES_EXPECTED[(ONEDRIVE_INPUT, False)],
+    "MP_IT_ONEDRIVE_SHALLOW_EXPECTED": FILES_EXPECTED[(ONEDRIVE_INPUT, True)],
 }
 # The planner names its certificate folder after these two. The client secret
 # is not needed by the setup script and is not read.
@@ -233,4 +253,9 @@ CI_TEST_ENVIRONMENT = {
     "MP_IT_ONEDRIVE_USER": "drive.user@contoso.onmicrosoft.com",
     "MP_IT_CERTIFICATE_PEM_B64": base64.b64encode(b"-----BEGIN CERTIFICATE-----\n").decode(),
     "MP_IT_PASSKEY_PFX_B64": base64.b64encode(CI_TEST_KEY_FILE).decode(),
+    "MP_IT_EXCHANGE_EXPECTED": "Email Id,Email Count\nmail.user@contoso.onmicrosoft.com,5\n",
+    "MP_IT_SHAREPOINT_DEEP_EXPECTED": "Site URL/Name,File Count\nhttps://contoso.sharepoint.com/sites/TestSite,12\n",
+    "MP_IT_SHAREPOINT_SHALLOW_EXPECTED": "Site URL/Name,File Count\nhttps://contoso.sharepoint.com/sites/TestSite,12\n",
+    "MP_IT_ONEDRIVE_DEEP_EXPECTED": "Site URL/Name,File Count\nhttps://contoso-my.sharepoint.com/personal/u1,3\n",
+    "MP_IT_ONEDRIVE_SHALLOW_EXPECTED": "Site URL/Name,File Count\nhttps://contoso-my.sharepoint.com/personal/u1,3\n",
 }
