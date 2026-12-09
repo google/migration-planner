@@ -27,6 +27,7 @@ from util.enums import FailureType
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
 from util.constants import *
+from util import csv_utils
 from util import run_logger
 
 class ChatMigrationEstimatorTool(ctk.CTk):
@@ -1367,7 +1368,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     )
     if f:
       if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
-        self.df_teams_output.to_csv(f, index=False)
+        csv_utils.safe_to_csv(self.df_teams_output, f, index=False)
 
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
@@ -1971,7 +1972,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
       teams_report_path = os.path.join(output_dir, f"teams_report_{ts}.csv")
-      self.df_teams_output.to_csv(teams_report_path, index=False)
+      csv_utils.safe_to_csv(self.df_teams_output, teams_report_path, index=False)
 
       teams_batches_dir = os.path.join(output_dir, "suggested batches")
       os.makedirs(teams_batches_dir, exist_ok=True)
@@ -1983,7 +1984,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         batch_export = batch_data[["Source MicrosoftTeamsID", "Source Type"]]
         safe_name = batch.replace(" ", "")
         batch_path = os.path.join(teams_batches_dir, f"{safe_name}.csv")
-        batch_export.to_csv(batch_path, index=False)
+        csv_utils.safe_to_csv(batch_export, batch_path, index=False)
 
     result_data = {
         "total_users": 0,
@@ -2046,7 +2047,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
               "ConsistencyLevel": "eventual",
           }
 
-        r = session.get(url, headers=headers)
+        r = session.get(url, headers=headers, timeout=csv_utils.DEFAULT_HTTP_TIMEOUT)
         if r.status_code != 200:
           break
         d = r.json()
@@ -2060,45 +2061,15 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     return users
 
   def _resolve_from_csv(self, manager, emails, url=None):
-    if not emails:
-      return []
-    resolved = []
-    if url is None:
-      url = (
-          "{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-          " '{cln}'&$select=id,userPrincipalName"
-      )
-
-    def resolve_one(email):
-      if self.stop_scan_event.is_set():
-        return None
-      token_data = manager.get_valid_token_slot()
-      t = token_data["token"]
-      s = manager.get_session()
-      h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
-      try:
-        cln = email.replace("'", "''")
-        u = url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)
-        r = s.get(u, headers=h)
-        if r.status_code == 200 and r.json().get("value"):
-          return r.json()["value"][0]
-      except:
-        pass
-      finally:
-        manager.return_token_slot(token_data)
-
-    with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-      futures = [exc.submit(resolve_one, e) for e in emails]
-      for f in as_completed(futures):
-        if self.stop_scan_event.is_set():
-          break
-        res = f.result()
-        if res:
-          resolved.append(res)
-          self.ui_update(
-              "user_discovery", count=len(resolved), status="Resolving CSV..."
-          )
-    return resolved
+    return csv_utils.resolve_users_from_csv(
+        manager,
+        emails,
+        stop_event=self.stop_scan_event,
+        log_func=self.log_msg,
+        ui_update=self.ui_update,
+        url=url,
+        entity_label="user",
+    )
 
   def _run_chat_phase(self, config: ScanConfig, stats: Dict[str, int]) -> None:
     """Hooks and orchestrates the encapsulated chat estimating lifecycle."""

@@ -13,6 +13,7 @@ import threading
 from util.monitoring import ResourceMonitor
 from estimators.factory import EstimatorFactory
 from util.enums import FailureType
+from util import csv_utils
 from util import run_logger
 import json
 import pandas as pd
@@ -1009,7 +1010,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if "Resource Count" in df_output.columns:
         df_output.drop(columns=["Resource Count"], inplace=True)
       
-      df_output.to_csv(report_path, index=False)
+      csv_utils.safe_to_csv(df_output, report_path, index=False)
       
       batches_dir = os.path.join(output_dir, "suggested_batches")
       os.makedirs(batches_dir, exist_ok=True)
@@ -1018,7 +1019,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if "folderAmrBatchSplit" in file_metrics and file_metrics["folderAmrBatchSplit"]:
           amr_path = os.path.join(batches_dir, "depth_report.csv")
           amr_df = pd.DataFrame(file_metrics["folderAmrBatchSplit"])
-          amr_df.to_csv(amr_path, index=False)
+          csv_utils.safe_to_csv(amr_df, amr_path, index=False)
           self.log_msg(f"Depth report exported to: {amr_path}")
       
       def _build_entity_export(rows):
@@ -1038,7 +1039,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           batch_export = _build_entity_export(batch_data)
           safe_name = batch.replace(" ", "")
           batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-          batch_export.to_csv(batch_path, index=False)
+          csv_utils.safe_to_csv(batch_export, batch_path, index=False)
 
       # Sites with >500k-item entities are planned into regular batches above and
       # additionally listed here, since those entities must be split before migration.
@@ -1047,7 +1048,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         deep_scan_path = os.path.join(
             batches_dir, shallow_ui_helpers.DEEP_SCAN_RECOMMENDED_FILENAME
         )
-        _build_entity_export(df_output[deep_scan_mask]).to_csv(deep_scan_path, index=False)
+        csv_utils.safe_to_csv(
+            _build_entity_export(df_output[deep_scan_mask]),
+            deep_scan_path,
+            index=False,
+        )
         self.log_msg(f"Deep Scan recommended sites exported to: {deep_scan_path}")
       
       self.ui_update("phase_status", source="plan_generation", status="complete")
@@ -1832,7 +1837,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       return
         
     with open(f, "w", newline="", encoding="utf-8") as csvfile:
-      writer = csv.writer(csvfile)
+      writer = csv_utils.SafeCsvWriter(csv.writer(csvfile))
       
       # Section 1: Summary Metrics
       writer.writerow(["Summary Metrics", "Value"])

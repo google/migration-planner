@@ -25,6 +25,7 @@ from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
 from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculate_batch_duration
 from util.enums import FailureType
+from util import csv_utils
 from util import run_logger
 
 class MigrationEstimatorTool(ctk.CTk):
@@ -1178,7 +1179,7 @@ class MigrationEstimatorTool(ctk.CTk):
         initialfile=f"migration_report_{ts}.csv", defaultextension=".csv"
     )
     if f and "df" in data:
-      data["df"].to_csv(f, index=False)
+      csv_utils.safe_to_csv(data["df"], f, index=False)
 
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
@@ -2542,7 +2543,7 @@ class MigrationEstimatorTool(ctk.CTk):
 
     report_path = os.path.join(output_dir, f"user_report_{ts}.csv")
 
-    df_output.to_csv(report_path, index=False)
+    csv_utils.safe_to_csv(df_output, report_path, index=False)
 
     batches_dir = os.path.join(output_dir, "suggested batches")
     os.makedirs(batches_dir, exist_ok=True)
@@ -2557,7 +2558,7 @@ class MigrationEstimatorTool(ctk.CTk):
       )
       safe_name = batch.replace(" ", "")
       batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-      batch_export.to_csv(batch_path, index=False)
+      csv_utils.safe_to_csv(batch_export, batch_path, index=False)
 
     result_data = {
         "total_users": len(df),
@@ -3095,106 +3096,15 @@ class MigrationEstimatorTool(ctk.CTk):
     return users
 
   def _resolve_from_csv(self, manager, emails, url = None, entity_label = "user"):
-    if not emails:
-      return []
-    resolved = []
-    custom_url_provided = url is not None
-    if not custom_url_provided:
-      url = ("{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-              " '{cln}'&$select=id,userPrincipalName"
-            )
-
-    def resolve_one(email):
-      # Returns (match, errors). errors is None if the entry was not
-      # attempted because the scan was stopped.
-      if self.stop_scan_event.is_set():
-        return None, None
-      errors = []
-      token_data = manager.get_valid_token_slot(self.log_msg)
-      t = token_data["token"]
-      s = manager.get_session()
-      h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
-      try:
-        # Escape single quotes for OData, then URL-encode the value so
-        # characters like '#' (e.g. guest '#EXT#' UPNs) and '+' are sent
-        # to Graph intact instead of being treated as URL syntax.
-        cln = urllib.parse.quote(email.replace("'", "''"), safe="")
-        if custom_url_provided:
-          target_urls = [url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)]
-        else:
-          target_urls = [
-              f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName"
-          ]
-        for u in target_urls:
-          lookup_error = None
-          for attempt in range(3):
-            if self.stop_scan_event.is_set():
-              return None, None
-            try:
-              r = s.get(u, headers=h, timeout=60)
-              if r.status_code in (429, 503):
-                lookup_error = f"HTTP {r.status_code} after 3 attempts"
-                time.sleep(1 << attempt)
-                continue
-              if r.status_code == 200 and r.json().get("value"):
-                return r.json()["value"][0], errors
-              if r.status_code == 200:
-                lookup_error = None
-              else:
-                lookup_error = f"HTTP {r.status_code}: {r.text}"
-              break
-            except Exception as error:
-              lookup_error = f"{type(error).__name__}: {error}"
-              if attempt < 2:
-                time.sleep(1 << attempt)
-          if lookup_error:
-            errors.append(f"{u} -> {lookup_error}")
-      except Exception as error:
-        errors.append(f"{type(error).__name__}: {error}")
-      finally:
-        manager.return_token_slot(token_data)
-      return None, errors
-
-    processed_count = 0
-    not_attempted_count = 0
-    with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-      futures = {exc.submit(resolve_one, e): e for e in emails}
-      for f in as_completed(futures):
-        if self.stop_scan_event.is_set():
-          break
-        email = futures[f]
-        processed_count += 1
-        try:
-          res, errors = f.result()
-        except Exception as error:
-          res, errors = None, [f"{type(error).__name__}: {error}"]
-        if res:
-          resolved.append(res)
-          self.ui_update(
-              "user_discovery", count=len(resolved), status="Resolving CSV..."
-          )
-        elif errors is None:
-          not_attempted_count += 1
-        elif errors:
-          self.log_msg(
-              f"[ERROR] Could not resolve {entity_label} '{email}'. Skipped."
-              f" Errors: {' | '.join(errors)}"
-          )
-        else:
-          self.log_msg(
-              f"[WARNING] {entity_label.capitalize()} '{email}' was not found"
-              " in the tenant. Skipped."
-          )
-
-    not_attempted_count += len(emails) - processed_count
-    if not_attempted_count:
-      self.log_msg(
-          f"[WARNING] Scan stopped: {not_attempted_count} {entity_label}(s)"
-          " from the CSV were not resolved."
-      )
-    return resolved
+    return csv_utils.resolve_users_from_csv(
+        manager,
+        emails,
+        stop_event=self.stop_scan_event,
+        log_func=self.log_msg,
+        ui_update=self.ui_update,
+        url=url,
+        entity_label=entity_label,
+    )
 
 if __name__ == "__main__":
   """Application entry point."""

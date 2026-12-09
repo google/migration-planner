@@ -1,0 +1,200 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""CSV export formatting helpers and shared CSV-to-Graph entity resolution."""
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+import time
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+import urllib.parse
+
+import pandas as pd
+
+from util.constants import GRAPH_BASE_URL
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (10, 30)
+_MAX_ERROR_TEXT_LEN = 300
+
+
+def sanitize_csv_cell(value: Any) -> Any:
+  """Prefixes string cells starting with spreadsheet formula characters."""
+  if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES:
+    return "'" + value
+  return value
+
+
+def sanitize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+  """Returns a copy of df with string cells normalized for CSV export."""
+  sanitized = df.copy()
+  sanitized.columns = [
+      sanitize_csv_cell(col) if isinstance(col, str) else col
+      for col in sanitized.columns
+  ]
+  for col in sanitized.columns:
+    series = sanitized[col]
+    dtype = series.dtype
+    if pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype):
+      sanitized[col] = series.map(sanitize_csv_cell)
+  return sanitized
+
+
+def safe_to_csv(df: pd.DataFrame, path_or_buf: Any, **kwargs: Any) -> Any:
+  """Normalizes string cells in df before writing CSV output."""
+  return sanitize_dataframe(df).to_csv(path_or_buf, **kwargs)
+
+
+def safe_writerow(writer: Any, row: Iterable[Any]) -> Any:
+  """Writes a single CSV row after normalizing any string cells."""
+  return writer.writerow([sanitize_csv_cell(cell) for cell in row])
+
+
+class SafeCsvWriter:
+  """Wraps a stdlib csv.writer so every row is normalized before writing."""
+
+  def __init__(self, writer: Any) -> None:
+    self._writer = writer
+
+  def writerow(self, row: Iterable[Any]) -> Any:
+    return safe_writerow(self._writer, row)
+
+  def writerows(self, rows: Iterable[Iterable[Any]]) -> None:
+    for row in rows:
+      self.writerow(row)
+
+
+def _truncate_error(text: str, max_len: int = _MAX_ERROR_TEXT_LEN) -> str:
+  flat = " ".join((text or "").split())
+  if len(flat) <= max_len:
+    return flat
+  return flat[: max_len - 3].rstrip() + "..."
+
+
+def resolve_users_from_csv(
+    manager: Any,
+    emails: List[str],
+    stop_event: threading.Event,
+    log_func: Optional[Callable[[str], None]] = None,
+    ui_update: Optional[Callable[..., None]] = None,
+    url: Optional[str] = None,
+    entity_label: str = "user",
+    timeout: Tuple[int, int] | float = DEFAULT_HTTP_TIMEOUT,
+) -> List[Dict[str, Any]]:
+  """Resolves user or group records from CSV entries via Microsoft Graph."""
+  if not emails:
+    return []
+
+  def _log(msg: str) -> None:
+    if log_func is not None:
+      log_func(msg)
+
+  def _notify(count: int) -> None:
+    if ui_update is not None:
+      ui_update("user_discovery", count=count, status="Resolving CSV...")
+
+  resolved: List[Dict[str, Any]] = []
+  custom_url_provided = url is not None
+  if not custom_url_provided:
+    url = (
+        "{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
+        " '{cln}'&$select=id,userPrincipalName"
+    )
+
+  def resolve_one(email: str):
+    if stop_event.is_set():
+      return None, None
+    errors: List[str] = []
+    token_data = manager.get_valid_token_slot(log_func)
+    t = token_data["token"]
+    s = manager.get_session()
+    h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
+    try:
+      # Escape single quotes for OData, then percent-encode reserved characters
+      # such as '#' (guest '#EXT#' UPNs) and '+' before URL interpolation.
+      cln = urllib.parse.quote(email.replace("'", "''"), safe="")
+      if custom_url_provided:
+        target_urls = [url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)]
+      else:
+        target_urls = [
+            f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
+            f"{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
+            f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName",
+        ]
+      for u in target_urls:
+        lookup_error = None
+        for attempt in range(3):
+          if stop_event.is_set():
+            return None, None
+          try:
+            r = s.get(u, headers=h, timeout=timeout)
+            if r.status_code in (429, 503):
+              lookup_error = f"HTTP {r.status_code} after 3 attempts"
+              time.sleep(1 << attempt)
+              continue
+            if r.status_code == 200 and r.json().get("value"):
+              return r.json()["value"][0], errors
+            if r.status_code == 200:
+              lookup_error = None
+            else:
+              lookup_error = f"HTTP {r.status_code}: {_truncate_error(r.text)}"
+            break
+          except Exception as error:
+            lookup_error = f"{type(error).__name__}: {error}"
+            if attempt < 2:
+              time.sleep(1 << attempt)
+        if lookup_error:
+          errors.append(f"{u} -> {lookup_error}")
+    except Exception as error:
+      errors.append(f"{type(error).__name__}: {error}")
+    finally:
+      manager.return_token_slot(token_data)
+    return None, errors
+
+  processed_count = 0
+  not_attempted_count = 0
+  with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
+    futures = {exc.submit(resolve_one, e): e for e in emails}
+    for f in as_completed(futures):
+      if stop_event.is_set():
+        break
+      email = futures[f]
+      processed_count += 1
+      try:
+        res, errors = f.result()
+      except Exception as error:
+        res, errors = None, [f"{type(error).__name__}: {error}"]
+      if res:
+        resolved.append(res)
+        _notify(len(resolved))
+      elif errors is None:
+        not_attempted_count += 1
+      elif errors:
+        _log(
+            f"[ERROR] Could not resolve {entity_label} '{email}'. Skipped."
+            f" Errors: {' | '.join(errors)}"
+        )
+      else:
+        _log(
+            f"[WARNING] {entity_label.capitalize()} '{email}' was not found"
+            " in the tenant. Skipped."
+        )
+
+  not_attempted_count += len(emails) - processed_count
+  if not_attempted_count:
+    _log(
+        f"[WARNING] Scan stopped: {not_attempted_count} {entity_label}(s)"
+        " from the CSV were not resolved."
+    )
+  return resolved
