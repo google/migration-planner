@@ -353,6 +353,21 @@ def _show_cert_upload_instructions_modal(
   return confirmed["proceed"]
 
 
+def validate_credentials(config) -> Optional[str]:
+  """Validates that Tenant ID, Client ID(s), and Client Secret(s) are provided and paired."""
+  tenant_id = (getattr(config, "tenant_id", "") or "").strip()
+  client_ids = getattr(config, "client_ids", None) or []
+  client_secrets = getattr(config, "client_secrets", None) or []
+  if not tenant_id or not client_ids or not client_secrets:
+    return (
+        "Please provide valid Tenant ID, Client ID, and Client Secret"
+        " credentials before starting the scan."
+    )
+  if len(client_ids) != len(client_secrets):
+    return "The number of Client IDs and Client Secrets must match."
+  return None
+
+
 def ensure_certificates_and_prompt(tool, config, ctk) -> bool:
   """Verifies or generates certificates matching exact splash-one flow.
 
@@ -363,6 +378,11 @@ def ensure_certificates_and_prompt(tool, config, ctk) -> bool:
   - If certificate does not exist: generates new certificate and shows upload
     instructions screen.
   """
+  cred_error = validate_credentials(config)
+  if cred_error:
+    messagebox.showerror("Missing Credentials", cred_error, parent=tool)
+    return False
+
   tenant = config.tenant_id
   for client, secret in zip(config.client_ids, config.client_secrets):
     if check_certificate_exists(tenant_id=tenant, client_id=client):
@@ -660,6 +680,9 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
       Raised immediately instead of waiting out Retry-After.
   """
   log = current_logger or (lambda _msg: None)
+  cred_error = validate_credentials(config)
+  if cred_error:
+    return False, cred_error
   try:
     with TokenManager(
         tenant_id=config.tenant_id,

@@ -279,6 +279,11 @@ class TokenManager:
 
   def get_valid_token_slot(self, current_logger: Callable[[str], None] = None) -> dict[str, Any]:       # backward compatibility
     """Yields ready-to-use token, preventing herd stampedes on concurrent expiry."""
+    if not self.tokens and self.token_queue.empty():
+      raise RuntimeError(
+          "No authenticated token slots available. Call authenticate_all()"
+          " with valid credentials first."
+      )
     token_data = self.token_queue.get()
 
     # Critical check for herd mitigation using double-check serialization.

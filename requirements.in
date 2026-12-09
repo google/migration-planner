@@ -1,0 +1,30 @@
+# Direct runtime dependencies for Migration Planner (version-bounded).
+#
+# Do NOT install directly from this file. Instead, install from the compiled
+# universal hash-pinned lockfile inside a fresh virtual environment:
+#   pip install --require-hashes -r requirements.lock
+#
+# Supported lockfile target: Python 3.11–3.13 on Windows, macOS, and Linux.
+# (Python 3.10 reached EOL in Oct 2026; Pillow >=13.0.0 fixes 43 known-
+# vulnerability advisories (PYSEC/CVE/GHSA IDs) in Pillow 12.x and requires
+# Python >=3.11.)
+#
+# To update dependencies after editing this file, regenerate both the lockfile
+# and the per-OS/per-Python accidental-drift manifest:
+#   uv pip compile --universal --generate-hashes --python-version 3.11 \
+#       --no-emit-index-url requirements.in -o requirements.lock
+#   python3 tools/generate_lock_manifest.py
+#
+# Note (tkinter): tkinter is also required for the desktop UI. It ships with
+# Python on Windows and macOS; on Debian/Ubuntu install `python3-tk`.
+
+aiohttp>=3.13.0,<4
+certifi>=2026.2.25,<2028
+cryptography>=50.0.0,<52
+customtkinter>=5.2.2,<6
+pandas>=3.0.0,<4
+Pillow>=13.0.0,<14
+psutil>=7.0.0,<8
+requests>=2.32.4,<3
+sortedcontainers>=2.4.0,<3
+urllib3>=2.6.0,<3

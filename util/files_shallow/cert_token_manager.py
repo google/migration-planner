@@ -262,6 +262,11 @@ class CertTokenManager(TokenManager):
       confirm_overprivileged: Optional[Callable[[str, set[str]], bool]] = None,
   ) -> None:
     """Initializes token slots for a SharePoint domain if not already present."""
+    if not (self.tenant_id or "").strip() or not self.apps:
+      raise ValueError(
+          "Missing credentials: Tenant ID, Client ID, and Client Secret"
+          " are required."
+      )
     with self._lock:
       if sharepoint_domain in self._domain_queues:
         return
