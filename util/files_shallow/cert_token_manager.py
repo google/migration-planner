@@ -202,6 +202,9 @@ class CertTokenManager(TokenManager):
         if formatted:
           error_detail = f": {formatted}"
         status_code = error.response.status_code
+      if not error_detail:
+        cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+        error_detail = f": {redactor.truncate(cause)}"
       if status_code in THROTTLING_STATUS_CODES:
         # Throttling is unrelated to the certificate, so don't point users at
         # re-uploading certificate.pem.

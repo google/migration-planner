@@ -188,6 +188,9 @@ class TokenManager:
           formatted = redactor.format_http_error(error.response)
           if formatted:
             error_summary = f": {formatted}"
+        if not error_summary:
+          cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+          error_summary = f": {redactor.truncate(cause)}"
         self.log_msg(
             "error",
             f"Auth failed for app {client_id[:5]}{error_summary}",

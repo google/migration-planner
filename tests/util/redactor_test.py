@@ -18,7 +18,10 @@ import os
 import unittest
 from unittest import mock
 
+import requests
+
 from util import redactor
+from util.auth_manager import TokenManager
 
 
 class FakeResponse:
@@ -50,7 +53,7 @@ class RedactorTest(unittest.TestCase):
     self.assertNotIn("%2B", sanitized)
     self.assertEqual(sanitized, "raw=<SECRET> encoded=<SECRET>")
 
-  def test_sanitize_secrets_masks_bearer_jwt_and_home_dir(self):
+  def test_sanitize_secrets_masks_bearer_jwt_and_preserves_home_dir(self):
     jwt_token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signaturePart99"
     home = os.path.expanduser("~")
     text = f"Authorization: Bearer abc123.def_456 jwt={jwt_token} path={home}/work/file.py"
@@ -60,8 +63,15 @@ class RedactorTest(unittest.TestCase):
     self.assertIn("Bearer <SECRET>", sanitized)
     self.assertIn("jwt=<SECRET>", sanitized)
     if len(home) > 1:
-      self.assertNotIn(home, sanitized)
-      self.assertIn("<HOME>/work/file.py", sanitized)
+      self.assertIn(f"{home}/work/file.py", sanitized)
+
+  def test_sanitize_pii_masks_home_dir(self):
+    home = os.path.expanduser("~")
+    if len(home) <= 1:
+      self.skipTest("Home directory is single-character root")
+    sanitized = redactor.sanitize_pii(f"Exported to {home}/Downloads/report.csv")
+    self.assertNotIn(home, sanitized)
+    self.assertEqual(sanitized, "Exported to <HOME>/Downloads/report.csv")
 
   def test_sanitize_pii_masks_registered_context_and_unregistered_patterns(self):
     redactor.register_context(
@@ -83,7 +93,36 @@ class RedactorTest(unittest.TestCase):
     self.assertNotIn("fabrikam-my.sharepoint.com", sanitized)
     self.assertIn("https://<TENANT>/personal/<USER>/Documents", sanitized)
 
-  def test_format_http_error_extracts_structured_fields_and_truncates(self):
+  def test_sanitize_pii_redacts_all_registered_client_ids(self):
+    cid1 = "aaaaaaaa-1111-1111-1111-111111111111"
+    cid2 = "bbbbbbbb-2222-2222-2222-222222222222"
+    redactor.register_context(client_id=cid1)
+    redactor.register_context(client_id=cid2)
+    sanitized = redactor.sanitize_pii(f"first={cid1} second={cid2}")
+    self.assertEqual(sanitized, "first=<CLIENT_ID> second=<CLIENT_ID>")
+
+  def test_sanitize_pii_preserves_common_words_matching_bare_tenant_name(self):
+    redactor.register_context(users=["alice@data.onmicrosoft.com"])
+    sanitized = redactor.sanitize_pii("Loading data from data.onmicrosoft.com")
+    self.assertEqual(sanitized, "Loading data from <TENANT>")
+
+  def test_sanitize_pii_caches_compiled_context_across_calls(self):
+    redactor.register_context(
+        tenant_id="11111111-2222-3333-4444-555555555555",
+        users=["alice@contoso.onmicrosoft.com"],
+    )
+    with mock.patch("util.redactor.build", wraps=redactor.build) as mock_build:
+      self.assertEqual(
+          redactor.sanitize_pii("alice@contoso.onmicrosoft.com line 1"),
+          "<USER> line 1",
+      )
+      self.assertEqual(
+          redactor.sanitize_pii("alice@contoso.onmicrosoft.com line 2"),
+          "<USER> line 2",
+      )
+      self.assertEqual(mock_build.call_count, 1)
+
+  def test_format_http_error_extracts_structured_fields_and_preserves_correlation_id(self):
     long_desc = "Invalid client credentials " + ("x" * 500)
     payload = {
         "error": "invalid_client",
@@ -94,6 +133,7 @@ class RedactorTest(unittest.TestCase):
     formatted = redactor.format_http_error(resp)
     self.assertLessEqual(len(formatted), redactor.DEFAULT_HTTP_ERROR_MAX_LEN)
     self.assertIn("error=invalid_client", formatted)
+    self.assertIn("correlation_id=corr-999", formatted)
     self.assertTrue(formatted.endswith("..."))
 
   def test_format_http_error_strips_embedded_secret(self):
@@ -105,6 +145,23 @@ class RedactorTest(unittest.TestCase):
     self.assertNotIn("topsecret-value-123", formatted)
     self.assertIn("<SECRET>", formatted)
     self.assertIn("code=AccessDenied", formatted)
+
+  def test_auth_manager_logs_network_error_cause_when_response_is_none(self):
+    logged = []
+    tm = TokenManager("tenant-1", ["client-1"], ["super-secret-val"], 1, 0, 1)
+    with mock.patch.object(
+        tm.session,
+        "post",
+        side_effect=requests.exceptions.ConnectionError(
+            "DNS lookup failed super-secret-val"
+        ),
+    ):
+      with self.assertRaises(ConnectionError) as ctx:
+        tm.authenticate_all(current_logger=logged.append)
+
+    self.assertIn("ConnectionError: DNS lookup failed <SECRET>", str(ctx.exception))
+    self.assertNotIn("super-secret-val", str(ctx.exception))
+    self.assertTrue(any("ConnectionError: DNS lookup failed <SECRET>" in m for m in logged))
 
 
 if __name__ == "__main__":

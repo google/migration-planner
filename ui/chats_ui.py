@@ -21,7 +21,7 @@ import pandas as pd
 import psutil
 import requests
 import urllib3
-from core import cert_auth
+import ui.utils as ui_utils
 from util.auth_manager import TokenManager
 from util.connectors import UrlInvoker
 from util.enums import FailureType
@@ -30,7 +30,7 @@ from util.utils import ScanConfig
 from util.constants import *
 from util import run_logger
 
-class ChatMigrationEstimatorTool(ctk.CTk):
+class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
   """Main Application Class for Migration Planner."""
 
   def __init__(self):
@@ -74,6 +74,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.eta_max_batches = ctk.IntVar(value=DEFAULT_ETA_MAX_BATCHES)
     self.parallel_batches = ctk.IntVar(value=10)
     self.scan_result_csv_path = ctk.StringVar()
+    self._init_log_controls_state()
     self.id_to_display_name = {}
     self.mode = ctk.StringVar(value="sampling")
     self.sample_percentage = ctk.DoubleVar(value=10.0)
@@ -1360,115 +1361,6 @@ class ChatMigrationEstimatorTool(ctk.CTk):
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
       self.export_report(self.last_scan_data)
-
-  def _clear_log_footer_controls(self):
-    for attr in ("btn_export_logs", "chk_redact_pii", "btn_cleanup_data"):
-      widget = getattr(self, attr, None)
-      if widget is not None:
-        widget.destroy()
-        setattr(self, attr, None)
-
-  def _mount_export_log_controls(self):
-    self.btn_export_logs = ctk.CTkButton(
-        self.footer,
-        text="Export logs",
-        command=self.export_logs,
-        fg_color=COLOR_TONAL_BG,
-        text_color=COLOR_TONAL_TEXT,
-        hover_color=COLOR_TONAL_HOVER,
-        border_width=0,
-        font=FONT_BODY_BOLD,
-        width=120,
-        height=40,
-        corner_radius=20,
-    )
-    self.btn_export_logs.pack(side="right", pady=15)
-
-    self.chk_redact_pii = ctk.CTkCheckBox(
-        self.footer,
-        text="Redact PII when exporting logs",
-        variable=self.redact_pii_on_export,
-        corner_radius=4,
-        fg_color=COLOR_PRIMARY,
-        border_color=COLOR_TEXT_SUB,
-        font=FONT_BODY_SMALL,
-        text_color=COLOR_TEXT_SUB,
-    )
-    self.chk_redact_pii.pack(side="right", padx=(0, 12), pady=15)
-
-  def _mount_cleanup_button(self):
-    self.btn_cleanup_data = ctk.CTkButton(
-        self.footer,
-        text="Clean Up Local Logs & Cache",
-        command=self.cleanup_local_data,
-        fg_color="transparent",
-        border_width=1,
-        border_color=COLOR_OUTLINE,
-        text_color=COLOR_PRIMARY,
-        hover_color=COLOR_SECONDARY_HOVER,
-        font=FONT_BODY_MEDIUM,
-        width=210,
-        height=36,
-        corner_radius=18,
-    )
-    self.btn_cleanup_data.pack(side="left", padx=(25, 0), pady=15)
-
-  def cleanup_local_data(self):
-    """Deletes local run logs and cached certificates/audit artifacts after confirmation."""
-    confirmed = messagebox.askyesno(
-        title="Clean Up Local Logs & Cache",
-        message=(
-            "Remove local log files and cached session certificates?\n"
-            "Exported CSV reports will not be deleted."
-        ),
-        parent=self,
-    )
-    if not confirmed:
-      return
-    try:
-      counts = run_logger.cleanup_local_data(
-          cache_dirs=(os.path.join(cert_auth.get_project_root(), "certificate"),)
-      )
-      messagebox.showinfo(
-          title="Cleanup Complete",
-          message=(
-              f"Removed {counts['log_files']} log file(s) and "
-              f"{counts['cache_dirs']} cache folder(s)."
-          ),
-          parent=self,
-      )
-    except Exception as e:
-      messagebox.showerror(
-          title="Cleanup Failed",
-          message=f"Could not clean up local data: {e}",
-          parent=self,
-      )
-
-  def export_logs(self):
-    """Exports logs accumulated so far asynchronously and non-disruptively."""
-    try:
-      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      f = filedialog.asksaveasfilename(
-          parent=self,
-          initialfile=f"logs_{ts}.log",
-          defaultextension=".log",
-          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
-      )
-      if not f:
-        return
-
-      redact_pii = bool(self.redact_pii_on_export.get())
-
-      # Logs are flushed to the live run file per line; copy it off the UI thread.
-      def _write_logs_to_disk():
-        try:
-          run_logger.export_to(f, redact_pii=redact_pii)
-        except Exception as e:
-          self.log_msg(f"Failed to export logs to {f}: {e}")
-
-      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
-    except Exception as e:
-      self.log_msg(f"Error initiating log export: {e}")
 
   # ==========================
   # LOGIC & EXECUTION

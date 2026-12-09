@@ -52,10 +52,6 @@ _M365_HOST_RE = re.compile(
     r"\b[A-Za-z0-9-]+(?:-(?:my|admin))?\.(?:sharepoint|onmicrosoft)\.com\b",
     re.IGNORECASE,
 )
-_UUID_RE = re.compile(
-    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-    re.IGNORECASE,
-)
 
 
 def _url_encoded(value: str) -> str:
@@ -93,7 +89,6 @@ def _tenant_forms(name: str) -> List[str]:
       f"{name}-admin.sharepoint.com",
       f"{name}.sharepoint.com",
       f"{name}_onmicrosoft_com",
-      name,
   ]
 
 
@@ -115,17 +110,25 @@ class RuntimeRedactor:
   def __init__(self) -> None:
     self._lock = threading.Lock()
     self._secrets: set[str] = set()
-    self._tenant_id: str | None = None
-    self._client_id: str | None = None
+    self._tenant_ids: set[str] = set()
+    self._client_ids: set[str] = set()
     self._entries: set[str] = set()
+    self._secrets_pattern: re.Pattern[str] | None = None
+    self._secrets_dirty: bool = False
+    self._pii_context_fn: Callable[[str], str] | None = None
+    self._pii_dirty: bool = False
 
   def clear(self) -> None:
     """Clears all registered secrets and tenant context (primarily for tests)."""
     with self._lock:
       self._secrets.clear()
-      self._tenant_id = None
-      self._client_id = None
+      self._tenant_ids.clear()
+      self._client_ids.clear()
       self._entries.clear()
+      self._secrets_pattern = None
+      self._secrets_dirty = False
+      self._pii_context_fn = None
+      self._pii_dirty = False
 
   def register_secret(self, value: str | None) -> None:
     """Registers a runtime secret value and its URL-encoded form."""
@@ -135,10 +138,17 @@ class RuntimeRedactor:
     if len(cleaned) < _MIN_LENGTH:
       return
     with self._lock:
-      self._secrets.add(cleaned)
+      changed = False
+      if cleaned not in self._secrets:
+        self._secrets.add(cleaned)
+        changed = True
       encoded = _url_encoded(cleaned)
-      if len(encoded) >= _MIN_LENGTH:
+      if len(encoded) >= _MIN_LENGTH and encoded not in self._secrets:
         self._secrets.add(encoded)
+        changed = True
+      if changed:
+        self._secrets_dirty = True
+        self._pii_dirty = True
 
   def register_context(
       self,
@@ -150,66 +160,97 @@ class RuntimeRedactor:
   ) -> None:
     """Registers known tenant identifiers, users, and site URLs."""
     with self._lock:
+      changed = False
       if tenant_id and len(tenant_id.strip()) >= _MIN_LENGTH:
-        self._tenant_id = tenant_id.strip()
+        tid = tenant_id.strip()
+        if tid not in self._tenant_ids:
+          self._tenant_ids.add(tid)
+          changed = True
       if client_id and len(client_id.strip()) >= _MIN_LENGTH:
-        self._client_id = client_id.strip()
+        cid = client_id.strip()
+        if cid not in self._client_ids:
+          self._client_ids.add(cid)
+          changed = True
       for item in (*users, *sites):
         if item and isinstance(item, str):
           s = item.strip()
-          if _is_site(s) or "@" in s:
+          if (_is_site(s) or "@" in s) and s not in self._entries:
             self._entries.add(s)
+            changed = True
+      if changed:
+        self._pii_dirty = True
+
+  def _get_secrets_pattern(self) -> re.Pattern[str] | None:
+    with self._lock:
+      if self._secrets_dirty:
+        if self._secrets:
+          longest_first = sorted(self._secrets, key=len, reverse=True)
+          self._secrets_pattern = re.compile(
+              "|".join(re.escape(val) for val in longest_first)
+          )
+        else:
+          self._secrets_pattern = None
+        self._secrets_dirty = False
+      return self._secrets_pattern
+
+  def _get_pii_context_fn(self) -> Callable[[str], str] | None:
+    with self._lock:
+      if self._pii_dirty or (
+          self._pii_context_fn is None
+          and (self._tenant_ids or self._client_ids or self._entries)
+      ):
+        if self._tenant_ids or self._client_ids or self._entries:
+          tenant_ids = sorted(self._tenant_ids)
+          client_ids = sorted(self._client_ids)
+          self._pii_context_fn = build(
+              {
+                  "TENANT_ID": tenant_ids[0] if tenant_ids else "",
+                  "CLIENT_ID": client_ids[0] if client_ids else "",
+                  "CLIENT_SECRET": "",
+              },
+              list(self._entries),
+              secrets=list(self._secrets),
+              honor_raw_env=False,
+              extra_tenant_ids=tenant_ids[1:],
+              extra_client_ids=client_ids[1:],
+          )
+        else:
+          self._pii_context_fn = None
+        self._pii_dirty = False
+      return self._pii_context_fn
 
   def sanitize_secrets(self, text: Any) -> str:
-    """Strips secrets, bearer tokens, JWTs, and local home directory paths."""
+    """Strips secrets, bearer tokens, JWTs, and credential key-value pairs."""
     if text is None:
       return ""
     result = str(text)
 
-    with self._lock:
-      secrets_snapshot = sorted(self._secrets, key=len, reverse=True)
-
-    for secret_val in secrets_snapshot:
-      if secret_val in result:
-        result = result.replace(secret_val, SECRET)
+    pattern = self._get_secrets_pattern()
+    if pattern is not None:
+      result = pattern.sub(SECRET, result)
 
     result = _BEARER_RE.sub(rf"\1{SECRET}", result)
     result = _JWT_RE.sub(SECRET, result)
     result = _SECRET_KV_RE.sub(rf"\1{SECRET}", result)
-
-    home = os.path.expanduser("~")
-    if len(home) > 1 and home in result:
-      result = result.replace(home, "<HOME>")
-
     return result
 
   def sanitize_pii(self, text: Any) -> str:
-    """Sanitizes secrets plus tenant identifiers, emails, UPNs, and SharePoint URLs."""
+    """Sanitizes secrets plus tenant identifiers, emails, UPNs, URLs, and home paths."""
     result = self.sanitize_secrets(text)
 
-    with self._lock:
-      tenant_id = self._tenant_id
-      client_id = self._client_id
-      entries = list(self._entries)
-      secrets = list(self._secrets)
-
-    if tenant_id or client_id or entries:
-      context_redact = build(
-          {
-              "TENANT_ID": tenant_id or "",
-              "CLIENT_ID": client_id or "",
-              "CLIENT_SECRET": "",
-          },
-          entries,
-          secrets=secrets,
-          honor_raw_env=False,
-      )
+    context_redact = self._get_pii_context_fn()
+    if context_redact is not None:
       result = context_redact(result)
 
     result = _ONEDRIVE_PATH_RE.sub(rf"\1{USER}", result)
     result = _SITE_PATH_RE.sub(rf"\1{SITE}", result)
     result = _EMAIL_RE.sub(USER, result)
     result = _M365_HOST_RE.sub(TENANT, result)
+
+    home = os.path.expanduser("~")
+    if len(home) > 1 and home in result:
+      result = result.replace(home, "<HOME>")
+
     return result
 
 
@@ -244,7 +285,8 @@ def clear_registered() -> None:
   _DEFAULT_REDACTOR.clear()
 
 
-def _truncate(text: str, max_len: int) -> str:
+def truncate(text: str, max_len: int = DEFAULT_HTTP_ERROR_MAX_LEN) -> str:
+  """Truncates text to at most max_len characters with a trailing ellipsis."""
   if max_len <= 0 or len(text) <= max_len:
     return text
   if max_len <= 3:
@@ -266,7 +308,8 @@ def format_http_error(
   if not raw_str:
     return ""
 
-  summary_parts: list[str] = []
+  head_parts: list[str] = []
+  tail_parts: list[str] = []
   parsed: Any = None
   try:
     json_fn = getattr(response, "json", None)
@@ -287,35 +330,36 @@ def format_http_error(
 
     err_val = parsed.get("error")
     if isinstance(err_val, str) and err_val:
-      summary_parts.append(f"error={err_val}")
+      head_parts.append(f"error={err_val}")
     elif isinstance(err_val, dict):
       code = err_val.get("code")
       msg = err_val.get("message")
       if isinstance(msg, dict):
         msg = msg.get("value")
       if code:
-        summary_parts.append(f"code={code}")
+        head_parts.append(f"code={code}")
       if msg:
-        summary_parts.append(f"message={msg}")
-
-    desc = parsed.get("error_description")
-    if isinstance(desc, str) and desc:
-      # Entra error_description can end with verbose Trace ID / Timestamp prose.
-      summary_parts.append(f"description={desc}")
+        tail_parts.append(f"message={msg}")
 
     corr_id = parsed.get("correlation_id") or parsed.get("trace_id")
     if isinstance(corr_id, str) and corr_id:
-      summary_parts.append(f"correlation_id={corr_id}")
+      head_parts.append(f"correlation_id={corr_id}")
 
     inner = err_val.get("innerError") if isinstance(err_val, dict) else None
     if isinstance(inner, dict):
       req_id = inner.get("request-id") or inner.get("client-request-id")
       if isinstance(req_id, str) and req_id:
-        summary_parts.append(f"request_id={req_id}")
+        head_parts.append(f"request_id={req_id}")
 
+    desc = parsed.get("error_description")
+    if isinstance(desc, str) and desc:
+      # Place verbose Entra prose after identifiers so correlation IDs stay intact.
+      tail_parts.append(f"description={desc}")
+
+  summary_parts = head_parts + tail_parts
   combined = "; ".join(summary_parts) if summary_parts else raw_str
   cleaned = " ".join(sanitize_secrets(combined).split())
-  return _truncate(cleaned, max_len)
+  return truncate(cleaned, max_len)
 
 
 def build(
@@ -324,6 +368,8 @@ def build(
     secrets: Iterable[str] = (),
     *,
     honor_raw_env: bool = True,
+    extra_tenant_ids: Iterable[str] = (),
+    extra_client_ids: Iterable[str] = (),
 ) -> Callable[[str], str]:
   """Returns a function that replaces tenant details in text with placeholders."""
   if honor_raw_env and os.environ.get(RAW_OUTPUT_ENV):
@@ -345,8 +391,10 @@ def build(
 
   if credentials.get("TENANT_ID"):
     add([credentials["TENANT_ID"]], TENANT_ID)
+  add(extra_tenant_ids, TENANT_ID)
   if credentials.get("CLIENT_ID"):
     add([credentials["CLIENT_ID"]], CLIENT_ID)
+  add(extra_client_ids, CLIENT_ID)
 
   cleaned_entries = [str(entry).strip() for entry in entries]
   cleaned_entries = [

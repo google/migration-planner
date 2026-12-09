@@ -21,6 +21,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import ui.utils as ui_utils
 from util import redactor
 from util import run_logger
 
@@ -99,27 +100,223 @@ class RunLoggerTest(unittest.TestCase):
     self.assertNotIn("fallback-secret-999", output)
     self.assertIn("<SECRET>", output)
 
-  def test_cleanup_local_data_removes_logs_and_cache_dirs(self):
+  def test_cleanup_local_data_only_removes_planner_logs_and_extra_files(self):
     with tempfile.TemporaryDirectory() as tmpdir:
-      logs_dir = os.path.join(tmpdir, "logs")
+      logs_dir = os.path.join(tmpdir, "appdata_logs")
+      legacy_dir = os.path.join(tmpdir, "logs")
       cert_cache = os.path.join(tmpdir, "certificate")
+      outputs_dir = os.path.join(tmpdir, "outputs")
+      os.makedirs(logs_dir)
+      os.makedirs(legacy_dir)
       os.makedirs(cert_cache)
-      with open(os.path.join(cert_cache, "passkey.pfx"), "wb") as f:
-        f.write(b"dummy")
+      os.makedirs(outputs_dir)
 
-      with mock.patch.object(run_logger, "LOGS_DIR", logs_dir):
+      planner_legacy = os.path.join(legacy_dir, "files_20260501_120000.log")
+      unrelated_log = os.path.join(legacy_dir, "other.log")
+      unrelated_txt = os.path.join(legacy_dir, "readme.txt")
+      audit_file = os.path.join(outputs_dir, "audit_events.jsonl")
+      cert_pfx = os.path.join(cert_cache, "passkey.pfx")
+      for path, payload in (
+          (planner_legacy, b"legacy"),
+          (unrelated_log, b"keep"),
+          (unrelated_txt, b"keep"),
+          (audit_file, b"{}\n"),
+          (cert_pfx, b"pfx"),
+      ):
+        with open(path, "wb") as f:
+          f.write(payload)
+
+      with (
+          mock.patch.object(run_logger, "LOGS_DIR", logs_dir),
+          mock.patch("os.path.abspath", side_effect=lambda p: legacy_dir if p == "logs" else os.path.normpath(os.path.join(tmpdir, p))),
+      ):
         log_path = run_logger.start_run("exchange")
         run_logger.log("line 1")
         counts = run_logger.cleanup_local_data(
             logs_dir=logs_dir,
-            include_legacy_logs=False,
-            cache_dirs=(cert_cache,),
+            include_legacy_logs=True,
+            extra_files=(audit_file,),
         )
 
-      self.assertEqual(counts["log_files"], 1)
-      self.assertEqual(counts["cache_dirs"], 1)
+      self.assertEqual(counts["log_files"], 3)
+      self.assertEqual(counts["cache_dirs"], 0)
       self.assertFalse(os.path.exists(log_path))
-      self.assertFalse(os.path.exists(cert_cache))
+      self.assertFalse(os.path.exists(planner_legacy))
+      self.assertFalse(os.path.exists(audit_file))
+      self.assertTrue(os.path.exists(unrelated_log))
+      self.assertTrue(os.path.exists(unrelated_txt))
+      self.assertTrue(os.path.exists(cert_pfx))
+
+  def test_export_to_streams_and_preserves_windows_crlf_without_doubling(self):
+    redactor.register_context(users=["alice@contoso.onmicrosoft.com"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+      logs_dir = os.path.join(tmpdir, "logs")
+      with (
+          mock.patch.object(run_logger, "LOGS_DIR", logs_dir),
+          mock.patch.object(run_logger, "_EXPORT_CHUNK_BYTES", 7),
+      ):
+        log_path = run_logger.start_run("files")
+        # Force explicit CRLF bytes with multi-byte UTF-8 across small chunk boundaries.
+        run_logger._active_handler.acquire()
+        try:
+          os.write(
+              run_logger._active_handler.stream.fileno(),
+              "Line one café alice@contoso.onmicrosoft.com\r\nLine two ✓\r\n".encode("utf-8"),
+          )
+        finally:
+          run_logger._active_handler.release()
+
+        pii_path = os.path.join(tmpdir, "export_pii.log")
+        raw_path = os.path.join(tmpdir, "export_raw.log")
+        run_logger.export_to(pii_path, redact_pii=True)
+        run_logger.export_to(raw_path, redact_pii=False)
+        run_logger.end_run()
+        self.assertTrue(os.path.exists(log_path))
+
+      with open(pii_path, "rb") as f:
+        pii_bytes = f.read()
+      with open(raw_path, "rb") as f:
+        raw_bytes = f.read()
+
+      self.assertNotIn(b"\r\r\n", pii_bytes)
+      self.assertNotIn(b"\r\r\n", raw_bytes)
+      self.assertIn(b"\r\n", pii_bytes)
+      self.assertIn("café <USER>\r\nLine two ✓\r\n".encode("utf-8"), pii_bytes)
+      self.assertIn("café alice@contoso.onmicrosoft.com\r\n".encode("utf-8"), raw_bytes)
+
+  def test_component_loggers_keep_propagate_and_restore_level_on_end_run(self):
+    comp_logger = logging.getLogger("util.auth_manager")
+    orig_level = comp_logger.level
+    orig_propagate = comp_logger.propagate
+    root_logger = logging.getLogger()
+    orig_root_level = root_logger.level
+
+    captured = []
+
+    class _CaptureHandler(logging.Handler):
+
+      def emit(self, record):
+        captured.append((record.name, record.levelno, record.getMessage()))
+
+    root_handler = _CaptureHandler()
+    root_logger.addHandler(root_handler)
+    root_logger.setLevel(logging.DEBUG)
+    comp_logger.setLevel(logging.DEBUG)
+    comp_logger.propagate = True
+
+    try:
+      with tempfile.TemporaryDirectory() as tmpdir:
+        with mock.patch.object(run_logger, "LOGS_DIR", tmpdir):
+          log_path = run_logger.start_run("chat")
+          self.assertTrue(comp_logger.propagate)
+          self.assertEqual(comp_logger.level, logging.DEBUG)
+          comp_logger.debug("debug detail")
+          comp_logger.info("info detail")
+          run_logger.end_run()
+
+          with open(log_path, "r", encoding="utf-8") as f:
+            run_text = f.read()
+
+      self.assertIn(("util.auth_manager", logging.DEBUG, "debug detail"), captured)
+      self.assertIn(("util.auth_manager", logging.INFO, "info detail"), captured)
+      self.assertIn("info detail", run_text)
+      self.assertEqual(comp_logger.level, logging.DEBUG)
+      self.assertNotIn(run_logger._forwarding_handler, comp_logger.handlers)
+    finally:
+      root_logger.removeHandler(root_handler)
+      root_logger.setLevel(orig_root_level)
+      comp_logger.setLevel(orig_level)
+      comp_logger.propagate = orig_propagate
+
+  def test_ui_log_controls_mixin_and_setup_variables_wiring(self):
+    from ui import chats_ui, exchange_online_ui, files_ui
+
+    class _FakeBoolVar:
+
+      def __init__(self, value=False):
+        self._val = value
+
+      def get(self):
+        return self._val
+
+    class _FakeWidget:
+
+      def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.destroyed = False
+
+      def pack(self, **kwargs):
+        pass
+
+      def destroy(self):
+        self.destroyed = True
+
+    class _DummyThread:
+
+      def __init__(self, target=None, daemon=None):
+        self._target = target
+
+      def start(self):
+        if self._target:
+          self._target()
+
+    fake_ctk = mock.Mock()
+    fake_ctk.BooleanVar.side_effect = lambda value=False: _FakeBoolVar(value=value)
+    fake_ctk.StringVar.side_effect = lambda value="": mock.Mock(get=lambda: value)
+    fake_ctk.IntVar.side_effect = lambda value=0: mock.Mock(get=lambda: value)
+    fake_ctk.DoubleVar.side_effect = lambda value=0.0: mock.Mock(get=lambda: value)
+    fake_ctk.CTkButton.side_effect = lambda *a, **kw: _FakeWidget(*a, **kw)
+    fake_ctk.CTkCheckBox.side_effect = lambda *a, **kw: _FakeWidget(*a, **kw)
+
+    for ui_cls in (
+        exchange_online_ui.MigrationEstimatorTool,
+        files_ui.FileMigrationEstimatorTool,
+        chats_ui.ChatMigrationEstimatorTool,
+    ):
+      self.assertTrue(issubclass(ui_cls, ui_utils.LogControlsMixin))
+      inst = ui_cls.__new__(ui_cls)
+      inst.footer = mock.Mock()
+      inst.log_msg = mock.Mock()
+      with mock.patch.multiple(
+          ui_utils,
+          ctk=fake_ctk,
+          threading=mock.Mock(Thread=_DummyThread),
+      ), mock.patch.object(exchange_online_ui, "ctk", fake_ctk), mock.patch.object(
+          files_ui, "ctk", fake_ctk
+      ), mock.patch.object(
+          chats_ui, "ctk", fake_ctk
+      ):
+        ui_cls.setup_variables(inst)
+        self.assertTrue(inst.redact_pii_on_export.get())
+        inst._mount_export_log_controls()
+        inst._mount_cleanup_button()
+        self.assertIsNotNone(inst.btn_export_logs)
+        self.assertIsNotNone(inst.chk_redact_pii)
+        self.assertIsNotNone(inst.btn_cleanup_data)
+
+        with (
+            mock.patch.object(ui_utils.filedialog, "asksaveasfilename", return_value="/tmp/out.log"),
+            mock.patch.object(run_logger, "export_to") as mock_export,
+        ):
+          inst.export_logs()
+          mock_export.assert_called_once_with("/tmp/out.log", redact_pii=True)
+
+        with (
+            mock.patch.object(ui_utils.messagebox, "askyesno", return_value=True),
+            mock.patch.object(ui_utils.messagebox, "showinfo"),
+            mock.patch.object(run_logger, "cleanup_local_data", return_value={"log_files": 2, "cache_dirs": 0}) as mock_cleanup,
+        ):
+          inst.cleanup_local_data()
+          _, cleanup_kwargs = mock_cleanup.call_args
+          self.assertNotIn("cache_dirs", cleanup_kwargs)
+          self.assertEqual(len(cleanup_kwargs["extra_files"]), 1)
+          self.assertTrue(cleanup_kwargs["extra_files"][0].endswith(os.path.join("outputs", "audit_events.jsonl")))
+
+        inst._clear_log_footer_controls()
+        self.assertIsNone(inst.btn_export_logs)
+        self.assertIsNone(inst.chk_redact_pii)
+        self.assertIsNone(inst.btn_cleanup_data)
 
 
 if __name__ == "__main__":

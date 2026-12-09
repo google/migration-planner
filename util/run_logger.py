@@ -31,6 +31,7 @@ Typical usage from a planner UI:
 
 from datetime import datetime
 import atexit
+import codecs
 import logging
 import os
 import re
@@ -57,6 +58,9 @@ _FILE_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 _EXPORT_CHUNK_BYTES = 1024 * 1024
 # Planner types become part of a file path, so restrict them to a safe charset.
 _PLANNER_TYPE_PATTERN = re.compile(r"^[a-z0-9_]+$")
+_PLANNER_LOG_FILENAME_RE = re.compile(
+    r"^(?:files|chat|exchange)_\d{8}_\d{6}(?:_\d+)?\.log$"
+)
 
 ExcInfo = tuple[type[BaseException], BaseException, types.TracebackType | None]
 
@@ -178,16 +182,31 @@ _forwarding_handler = _RunForwardingHandler()
 _state_lock = threading.Lock()
 _active_handler: logging.Handler | None = None
 _hooks_installed = False
+_saved_component_levels: dict[str, int] = {}
 
 
 def attach_component_loggers() -> None:
-  """Routes module loggers into the active run logger without duplicate handlers."""
-  for logger_name in COMPONENT_LOGGER_NAMES:
-    comp_logger = logging.getLogger(logger_name)
-    comp_logger.setLevel(logging.INFO)
-    comp_logger.propagate = False
-    if _forwarding_handler not in comp_logger.handlers:
-      comp_logger.addHandler(_forwarding_handler)
+  """Routes module loggers into the active run logger while preserving propagation."""
+  with _state_lock:
+    for logger_name in COMPONENT_LOGGER_NAMES:
+      comp_logger = logging.getLogger(logger_name)
+      if logger_name not in _saved_component_levels:
+        _saved_component_levels[logger_name] = comp_logger.level
+      if comp_logger.getEffectiveLevel() > logging.INFO:
+        comp_logger.setLevel(logging.INFO)
+      if _forwarding_handler not in comp_logger.handlers:
+        comp_logger.addHandler(_forwarding_handler)
+
+
+def detach_component_loggers() -> None:
+  """Detaches the run forwarding handler and restores original logger levels."""
+  with _state_lock:
+    for logger_name in COMPONENT_LOGGER_NAMES:
+      comp_logger = logging.getLogger(logger_name)
+      if _forwarding_handler in comp_logger.handlers:
+        comp_logger.removeHandler(_forwarding_handler)
+      if logger_name in _saved_component_levels:
+        comp_logger.setLevel(_saved_component_levels.pop(logger_name))
 
 
 def _unique_log_path(logs_dir: str, planner_type: str) -> str:
@@ -281,6 +300,7 @@ def start_run(planner_type: str) -> str | None:
 def end_run() -> None:
   """Closes the active run handler (if any). Subsequent records are discarded."""
   global _active_handler
+  detach_component_loggers()
   with _state_lock:
     if _active_handler is None:
       return
@@ -333,21 +353,31 @@ def export_to(dest_path: str, redact_pii: bool = True) -> None:
   remaining = handler.snapshot_size()
   sanitizer = redactor.sanitize_pii if redact_pii else redactor.sanitize_secrets
 
-  chunks: list[bytes] = []
-  with open(handler.path, "rb") as src:
+  with (
+      open(handler.path, "rb") as src,
+      open(dest_path, "w", encoding="utf-8", newline="") as dest,
+  ):
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = ""
     while remaining > 0:
       chunk = src.read(min(_EXPORT_CHUNK_BYTES, remaining))
       if not chunk:
         break
-      chunks.append(chunk)
       remaining -= len(chunk)
-
-  content = b"".join(chunks).decode("utf-8", errors="replace")
-  sanitized_lines = [
-      sanitizer(line) for line in content.splitlines(keepends=True)
-  ]
-  with open(dest_path, "w", encoding="utf-8") as dest:
-    dest.writelines(sanitized_lines)
+      text = pending + decoder.decode(chunk, final=(remaining == 0))
+      lines = text.splitlines(keepends=True)
+      if lines and (
+          not lines[-1].endswith(("\n", "\r"))
+          or (remaining > 0 and lines[-1].endswith("\r"))
+      ):
+        pending = lines.pop()
+      else:
+        pending = ""
+      for line in lines:
+        dest.write(sanitizer(line))
+    tail = pending + decoder.decode(b"", final=True)
+    if tail:
+      dest.write(sanitizer(tail))
 
 
 def cleanup_local_data(
@@ -355,14 +385,15 @@ def cleanup_local_data(
     *,
     include_legacy_logs: bool = True,
     cache_dirs: tuple[str, ...] = (),
+    extra_files: tuple[str, ...] = (),
 ) -> dict[str, int]:
-  """Closes the active run and deletes local log files and cached directories.
+  """Closes the active run and deletes planner log files, extra files, and caches.
 
   Args:
     logs_dir: Directory containing run log files (defaults to LOGS_DIR).
     include_legacy_logs: Whether to also clean a legacy `./logs` directory.
-    cache_dirs: Additional local cache directories (e.g., cert or audit caches)
-      to remove.
+    cache_dirs: Additional local cache directories to remove.
+    extra_files: Specific file paths (e.g., temporary audit logs) to remove.
 
   Returns:
     Dict summarizing removed `log_files` and `cache_dirs` counts.
@@ -380,10 +411,17 @@ def cleanup_local_data(
     if not os.path.isdir(d):
       continue
     for entry in os.listdir(d):
+      if not _PLANNER_LOG_FILENAME_RE.match(entry):
+        continue
       entry_path = os.path.join(d, entry)
       if os.path.isfile(entry_path):
         os.remove(entry_path)
         removed_logs += 1
+
+  for extra_path in extra_files:
+    if os.path.isfile(extra_path):
+      os.remove(extra_path)
+      removed_logs += 1
 
   removed_caches = 0
   for cache_dir in cache_dirs:
