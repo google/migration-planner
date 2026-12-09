@@ -29,14 +29,12 @@ class ChatScannerService:
       self,
       client: GraphBatchClient,
       metrics: util.state_registry.MetricsRegistry,
-      audit_logger: util.state_registry.AuditLogger,
       stop_event: typing.Any,
       log_func: typing.Callable[[str], None],
       ui_callback: typing.Callable[..., None],
   ) -> None:
     self.client = client
     self.metrics = metrics
-    self.audit_logger = audit_logger
     self.stop_event = stop_event
     self.log_func = log_func
     self.ui_callback = ui_callback
@@ -267,7 +265,6 @@ class ChatScannerService:
     scanner = MigrationScanner(
         client=self.client,
         metrics=self.metrics,
-        audit_logger=self.audit_logger,
         default_limiter=self.default_limiter,
         chat_limiter=self.chat_limiter,
         chat_batch_limiter=self.chat_batch_limiter,

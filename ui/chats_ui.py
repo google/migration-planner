@@ -27,6 +27,7 @@ from util.enums import FailureType
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
 from util.constants import *
+from util import legacy_cleanup
 from util import run_logger
 
 class ChatMigrationEstimatorTool(ctk.CTk):
@@ -53,6 +54,20 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.setup_variables()
     self.create_widgets()
     self.after(100, self.process_log_queue)
+    self.after(0, self._cleanup_legacy_artifacts)
+
+  def _cleanup_legacy_artifacts(self):
+    """Removes legacy local Chat cache and audit files from older versions."""
+    removed = legacy_cleanup.cleanup_legacy_chat_artifacts()
+    if removed:
+      removed_list = "\n".join(f"- {path}" for path in removed)
+      messagebox.showinfo(
+          "Legacy Cache Removed",
+          "Legacy local cache files from an older version were removed so "
+          "each scan starts cleanly from live tenant data:\n\n"
+          f"{removed_list}",
+          parent=self,
+      )
 
   def report_callback_exception(self, exc, val, tb):
     """Logs uncaught Tk callback exceptions, which bypass sys.excepthook."""

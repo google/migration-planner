@@ -341,6 +341,7 @@ Once started, you will see a real-time progress screen:
 *   **Spinners**: Indicate active scanning phases.
 *   **Progress Bars**: Show percentage completion for Private Chats and Channels.
 *   **Live Counts**: Updates in real-time as items are discovered.
+*   **In-Memory State & Resource Usage**: Chat scan state is held strictly in memory and is not persisted between runs. Stopping or interrupting a scan will restart from zero on the next run. Memory usage scales with unique discovered chat IDs (~158 MiB per 1M unique chat IDs; ~0.8 GiB for a 100k-user tenant), and scan speed remains Microsoft Graph throttle-bound at 1.5–30 RPS.
 
 ---
 
