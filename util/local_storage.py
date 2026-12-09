@@ -24,7 +24,6 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 APP_DATA_DIR_NAME = "MigrationPlanner"
-DATA_DIR_ENV_VAR = "MIGRATION_PLANNER_DATA_DIR"
 _SAFE_SUBDIR_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -87,22 +86,35 @@ def restrict_file_permissions(path: str) -> str:
   return path
 
 
+def _resolve_env_base_dir(env_var: str, home_dir: str, fallback: str) -> str:
+  """Resolves an OS base-directory environment variable within home_dir."""
+  env_val = os.environ.get(env_var)
+  if not env_val:
+    return fallback
+  candidate = os.path.normpath(os.path.realpath(env_val))
+  if candidate == home_dir:
+    return home_dir
+  if not candidate.startswith(home_dir + os.sep):
+    logger.warning(
+        "%s points outside the user home directory; using default %s.",
+        env_var,
+        fallback,
+    )
+    return fallback
+  return candidate
+
+
 def get_app_data_dir() -> str:
   """Returns the OS-specific per-user application data directory."""
-  override = os.environ.get(DATA_DIR_ENV_VAR)
-  if override:
-    return ensure_private_dir(os.path.abspath(override))
-
+  home_dir = os.path.normpath(os.path.realpath(os.path.expanduser("~")))
   if os.name == "nt" or sys.platform == "win32":
-    base_dir = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    fallback = os.path.join(home_dir, "AppData", "Local")
+    base_dir = _resolve_env_base_dir("LOCALAPPDATA", home_dir, fallback)
   elif sys.platform == "darwin":
-    base_dir = os.path.join(
-        os.path.expanduser("~"), "Library", "Application Support"
-    )
+    base_dir = os.path.join(home_dir, "Library", "Application Support")
   else:
-    base_dir = os.environ.get("XDG_DATA_HOME") or os.path.join(
-        os.path.expanduser("~"), ".local", "share"
-    )
+    fallback = os.path.join(home_dir, ".local", "share")
+    base_dir = _resolve_env_base_dir("XDG_DATA_HOME", home_dir, fallback)
   return ensure_private_dir(os.path.join(base_dir, APP_DATA_DIR_NAME))
 
 
@@ -124,4 +136,4 @@ def get_outputs_dir(run_subdir: Optional[str] = None) -> str:
     raise ValueError(
         f"Output subdirectory escapes outputs root: {run_subdir!r}"
     )
-  return ensure_private_dir(target)
+  return ensure_private_dir(target_real)

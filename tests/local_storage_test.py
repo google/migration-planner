@@ -28,18 +28,24 @@ class LocalStorageTest(unittest.TestCase):
 
   def test_get_outputs_dir_creates_owner_only_dirs_and_rejects_traversal(self):
     with tempfile.TemporaryDirectory() as tmpdir:
-      with mock.patch.dict(
-          os.environ, {local_storage.DATA_DIR_ENV_VAR: tmpdir}
+      app_dir = os.path.join(tmpdir, local_storage.APP_DATA_DIR_NAME)
+      with mock.patch.object(
+          local_storage, "get_app_data_dir", return_value=app_dir
       ):
         run_dir = local_storage.get_outputs_dir("20261209_120000")
         self.assertTrue(os.path.isdir(run_dir))
         self.assertEqual(
-            run_dir, os.path.join(tmpdir, "outputs", "20261209_120000")
+            run_dir,
+            os.path.join(
+                os.path.realpath(app_dir), "outputs", "20261209_120000"
+            ),
         )
         if os.name == "posix":
           self.assertEqual(stat.S_IMODE(os.stat(run_dir).st_mode), 0o700)
           self.assertEqual(
-              stat.S_IMODE(os.stat(os.path.join(tmpdir, "outputs")).st_mode),
+              stat.S_IMODE(
+                  os.stat(os.path.join(app_dir, "outputs")).st_mode
+              ),
               0o700,
           )
 
@@ -94,17 +100,39 @@ class LocalStorageTest(unittest.TestCase):
             timeout=10,
         )
 
-  def test_get_app_data_dir_os_paths(self):
+  def test_get_app_data_dir_respects_xdg_within_home_and_rejects_outside(self):
     with tempfile.TemporaryDirectory() as tmpdir:
-      env = {k: v for k, v in os.environ.items() if k != local_storage.DATA_DIR_ENV_VAR}
-      env["XDG_DATA_HOME"] = tmpdir
-      with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+      fake_home = os.path.realpath(os.path.join(tmpdir, "home"))
+      xdg_inside = os.path.join(fake_home, "custom_share")
+      outside_dir = os.path.join(tmpdir, "outside")
+      os.makedirs(fake_home)
+      os.makedirs(outside_dir)
+
+      with mock.patch.object(
+          local_storage.os.path, "expanduser", return_value=fake_home
+      ), mock.patch.object(
           local_storage.os, "name", "posix"
-      ), mock.patch.object(local_storage.sys, "platform", "linux"):
-        app_dir = local_storage.get_app_data_dir()
-        self.assertEqual(
-            app_dir, os.path.join(tmpdir, local_storage.APP_DATA_DIR_NAME)
-        )
+      ), mock.patch.object(
+          local_storage.sys, "platform", "linux"
+      ):
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": xdg_inside}, clear=True):
+          app_dir = local_storage.get_app_data_dir()
+          self.assertEqual(
+              app_dir,
+              os.path.join(xdg_inside, local_storage.APP_DATA_DIR_NAME),
+          )
+
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": outside_dir}, clear=True):
+          app_dir = local_storage.get_app_data_dir()
+          self.assertEqual(
+              app_dir,
+              os.path.join(
+                  fake_home,
+                  ".local",
+                  "share",
+                  local_storage.APP_DATA_DIR_NAME,
+              ),
+          )
 
 
 if __name__ == "__main__":
