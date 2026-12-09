@@ -1,6 +1,7 @@
 from typing import Any, Callable, Dict, List, Optional
 
 from estimators.estimator import Estimator
+from util.cloud_environment import get_cloud_profile
 from util.connectors import UrlInvoker, TokenManager
 from util.utils import ScanConfig, group_responses_by_key, process_pagination_responses, get_relative_url, get_batch_responses_map, create_batches
 import threading
@@ -8,8 +9,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from util.thread_safe_ds import AtomicInt
 from util.enums import FailureType
 import re
-
-GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
 
 class EOInPlaceArchiveEstimator(Estimator):
     def __init__(
@@ -86,6 +85,7 @@ class EOInPlaceArchiveEstimator(Estimator):
         return self.get_in_place_archive_count(user_ids, failures)
 
     def get_in_place_archive_count(self, user_ids: List[str], failures: List[Dict[str, str]]) -> Dict[str, int]:
+        graph_beta_url = get_cloud_profile().graph_beta_url
         # Fetch the in-place archive mail box id for the user
         exchange_api = "users/{userId}/settings/exchange"
         
@@ -96,7 +96,7 @@ class EOInPlaceArchiveEstimator(Estimator):
         batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
         idx = 0
         for batch in user_batches:
-            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
             batch_id_to_batch_map[idx] = batch
             idx += 1
 
@@ -157,6 +157,8 @@ class EOInPlaceArchiveEstimator(Estimator):
         if self.is_hard_stop_requested():
             return {mail_box_id: 0 for mail_box_id in mail_box_ids}
 
+        graph_beta_url = get_cloud_profile().graph_beta_url
+
         # Extract all the top level folders. This is done separately as a different API is used for top level folders compared to child folders
         mail_box_id_maps = [{"mailboxId": mail_box_id} for mail_box_id in mail_box_ids]
         folder_api = ""
@@ -173,7 +175,7 @@ class EOInPlaceArchiveEstimator(Estimator):
         batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
         idx = 0
         for batch in mail_box_batches:
-            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+            futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
             batch_id_to_batch_map[idx] = batch
             idx += 1
 
@@ -200,7 +202,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                     
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
-                        relative_url = get_relative_url(next_url, GRAPH_BETA_URL)
+                        relative_url = get_relative_url(next_url, graph_beta_url)
                         pending_next_items.append({
                             "mailboxId": mailbox_id,
                             "url": relative_url
@@ -229,7 +231,7 @@ class EOInPlaceArchiveEstimator(Estimator):
             next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 next_batch_id_to_batch_map[idx] = batch
                 idx += 1
                 
@@ -241,7 +243,7 @@ class EOInPlaceArchiveEstimator(Estimator):
             
             for batch_id, responses in next_response_map.items():
                 batch = next_batch_id_to_batch_map[batch_id]
-                new_pending_next_items.extend(process_pagination_responses(batch, responses, mailbox_to_resp_map, "mailboxId", GRAPH_BETA_URL, failures, True))
+                new_pending_next_items.extend(process_pagination_responses(batch, responses, mailbox_to_resp_map, "mailboxId", graph_beta_url, failures, True))
                 
             pending_next_items = new_pending_next_items
             
@@ -298,6 +300,7 @@ class EOInPlaceArchiveEstimator(Estimator):
             failures: List[Dict[str, Any]]
     ) -> None:
         try:
+            graph_beta_url = get_cloud_profile().graph_beta_url
             child_folder_api = "admin/exchange/mailboxes/{mailboxId}/folders/{folderId}/childFolders?$select=id,parentMailboxUrl,displayName,childFolderCount,totalItemCount&$top=999"
 
             mail_box_id_to_folder_id: List[Dict[str, Any]] = []
@@ -316,7 +319,7 @@ class EOInPlaceArchiveEstimator(Estimator):
             batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
             for batch in batches:
-                futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
                 batch_id_to_batch_map[idx] = batch
                 idx += 1
 
@@ -352,7 +355,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                         
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
-                            relative_url = get_relative_url(next_url, GRAPH_BETA_URL)
+                            relative_url = get_relative_url(next_url, graph_beta_url)
                             pending_next_items.append({
                                 "folderId": folder_id,
                                 "url": relative_url,
@@ -386,7 +389,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                 batch_id_to_batch_map = {}
                 idx = 0
                 for batch in batches:
-                    futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
+                    futures_map[idx] = self.archive_executor.submit(self.child_folder_url_invoker.invoke, graph_beta_url, batch, self.logger, self.stop_event, self.get_resource_type())
                     batch_id_to_batch_map[idx] = batch
                     idx += 1
 
@@ -396,7 +399,7 @@ class EOInPlaceArchiveEstimator(Estimator):
 
                 for batch_id, responses in response_map.items():
                     batch = batch_id_to_batch_map[batch_id]
-                    new_pending_next_items.extend(process_pagination_responses(batch, responses, folder_context_map, "folderId", GRAPH_BETA_URL, failures, True))
+                    new_pending_next_items.extend(process_pagination_responses(batch, responses, folder_context_map, "folderId", graph_beta_url, failures, True))
                     
                 pending_next_items = new_pending_next_items
                 
@@ -461,7 +464,7 @@ class EOInPlaceArchiveEstimator(Estimator):
 
                 batch_responses = self.aux_invoker.execute_batch_request(
                     session=session,
-                    batch_url=f"{GRAPH_BETA_URL}/$batch",
+                    batch_url=f"{get_cloud_profile().graph_beta_url}/$batch",
                     token_manager=self.aux_invoker.token_manager,
                     token_data=token_data,
                     requests_payload=[req],
