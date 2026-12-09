@@ -1,11 +1,12 @@
+from util.tls import configure_os_truststore
+
+configure_os_truststore()
+
 from ui.chats_ui import ChatMigrationEstimatorTool
-import urllib3
+
 
 def main():
   """Application entry point."""
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
   # Configure High DPI scaling if necessary (Windows)
   try:
     from ctypes import windll
