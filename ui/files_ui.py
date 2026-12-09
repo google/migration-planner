@@ -1144,7 +1144,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     max_sites_per_batch = max(1, int(self.val_eta_max_users))
 
     def _get_qps_from_license_count():
-      # Conservative single-wave FPS targets (25% discounted) by license tier.
+      # Conservative single-wave FPS targets.
       is_sp = getattr(self, "val_include_team_sites", False)
 
       license_count = (
