@@ -399,6 +399,7 @@ def cleanup_local_data(
     Dict summarizing removed `log_files` and `cache_dirs` counts.
   """
   end_run()
+  redactor.clear_registered()
   target_logs_dir = logs_dir or LOGS_DIR
   log_dirs = [target_logs_dir]
   if include_legacy_logs:

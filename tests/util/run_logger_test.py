@@ -126,6 +126,9 @@ class RunLoggerTest(unittest.TestCase):
         with open(path, "wb") as f:
           f.write(payload)
 
+      redactor.register_secret("cleanup-secret-123")
+      redactor.register_context(users=["cleanup@contoso.onmicrosoft.com"])
+
       with (
           mock.patch.object(run_logger, "LOGS_DIR", logs_dir),
           mock.patch("os.path.abspath", side_effect=lambda p: legacy_dir if p == "logs" else os.path.normpath(os.path.join(tmpdir, p))),
@@ -140,6 +143,11 @@ class RunLoggerTest(unittest.TestCase):
 
       self.assertEqual(counts["log_files"], 3)
       self.assertEqual(counts["cache_dirs"], 0)
+      self.assertEqual(redactor.sanitize_secrets("cleanup-secret-123"), "cleanup-secret-123")
+      self.assertEqual(
+          redactor.sanitize_pii("cleanup@contoso.onmicrosoft.com cleanup"),
+          "<USER> cleanup",
+      )
       self.assertFalse(os.path.exists(log_path))
       self.assertFalse(os.path.exists(planner_legacy))
       self.assertFalse(os.path.exists(audit_file))
@@ -218,10 +226,58 @@ class RunLoggerTest(unittest.TestCase):
             run_text = f.read()
 
       self.assertIn(("util.auth_manager", logging.DEBUG, "debug detail"), captured)
-      self.assertIn(("util.auth_manager", logging.INFO, "info detail"), captured)
+      self.assertEqual(
+          captured.count(("util.auth_manager", logging.INFO, "info detail")), 1
+      )
       self.assertIn("info detail", run_text)
       self.assertEqual(comp_logger.level, logging.DEBUG)
       self.assertNotIn(run_logger._forwarding_handler, comp_logger.handlers)
+    finally:
+      root_logger.removeHandler(root_handler)
+      root_logger.setLevel(orig_root_level)
+      comp_logger.setLevel(orig_level)
+      comp_logger.propagate = orig_propagate
+
+  def test_component_loggers_capture_info_at_default_notset_and_warning_root(self):
+    comp_logger = logging.getLogger("util.auth_manager")
+    orig_level = comp_logger.level
+    orig_propagate = comp_logger.propagate
+    root_logger = logging.getLogger()
+    orig_root_level = root_logger.level
+
+    root_captured = []
+
+    class _RootCapture(logging.Handler):
+
+      def emit(self, record):
+        root_captured.append((record.name, record.levelno, record.getMessage()))
+
+    root_handler = _RootCapture()
+    root_logger.addHandler(root_handler)
+    root_logger.setLevel(logging.WARNING)
+    comp_logger.setLevel(logging.NOTSET)
+    comp_logger.propagate = True
+
+    try:
+      with tempfile.TemporaryDirectory() as tmpdir:
+        with mock.patch.object(run_logger, "LOGS_DIR", tmpdir):
+          log_path = run_logger.start_run("files")
+          self.assertEqual(comp_logger.level, logging.INFO)
+          comp_logger.info("auth token acquired")
+          comp_logger.warning("transient warning")
+          run_logger.end_run()
+
+          with open(log_path, "r", encoding="utf-8") as f:
+            run_text = f.read()
+
+      self.assertIn("auth token acquired", run_text)
+      self.assertIn("transient warning", run_text)
+      self.assertEqual(comp_logger.level, logging.NOTSET)
+      # Root handler (WARNING) must only receive the warning once, never duplicated by run_logger.
+      self.assertEqual(
+          root_captured.count(("util.auth_manager", logging.WARNING, "transient warning")),
+          1,
+      )
     finally:
       root_logger.removeHandler(root_handler)
       root_logger.setLevel(orig_root_level)

@@ -122,6 +122,39 @@ class RedactorTest(unittest.TestCase):
       )
       self.assertEqual(mock_build.call_count, 1)
 
+  def test_cache_invalidates_when_new_secrets_and_context_registered_mid_run(self):
+    cid1 = "aaaaaaaa-1111-1111-1111-111111111111"
+    cid2 = "bbbbbbbb-2222-2222-2222-222222222222"
+    redactor.register_secret("initial-secret-111")
+    redactor.register_context(
+        tenant_id="11111111-2222-3333-4444-555555555555",
+        client_id=cid1,
+        users=["alice@contoso.onmicrosoft.com"],
+    )
+    with mock.patch("util.redactor.build", wraps=redactor.build) as mock_build:
+      self.assertEqual(redactor.sanitize_secrets("s=initial-secret-111"), "s=<SECRET>")
+      self.assertEqual(
+          redactor.sanitize_pii(f"c={cid1} u=alice@contoso.onmicrosoft.com"),
+          "c=<CLIENT_ID> u=<USER>",
+      )
+      self.assertEqual(mock_build.call_count, 1)
+
+      # Register a newly refreshed token, second client ID, and newly resolved user.
+      redactor.register_secret("refreshed-token-222")
+      redactor.register_context(
+          client_id=cid2,
+          users=["bob@contoso.onmicrosoft.com"],
+      )
+      self.assertEqual(
+          redactor.sanitize_secrets("s=initial-secret-111 next=refreshed-token-222"),
+          "s=<SECRET> next=<SECRET>",
+      )
+      self.assertEqual(
+          redactor.sanitize_pii(f"c={cid2} u=bob@contoso.onmicrosoft.com s=refreshed-token-222"),
+          "c=<CLIENT_ID> u=<USER> s=<SECRET>",
+      )
+      self.assertEqual(mock_build.call_count, 2)
+
   def test_format_http_error_extracts_structured_fields_and_preserves_correlation_id(self):
     long_desc = "Invalid client credentials " + ("x" * 500)
     payload = {
@@ -134,6 +167,21 @@ class RedactorTest(unittest.TestCase):
     self.assertLessEqual(len(formatted), redactor.DEFAULT_HTTP_ERROR_MAX_LEN)
     self.assertIn("error=invalid_client", formatted)
     self.assertIn("correlation_id=corr-999", formatted)
+    self.assertTrue(formatted.endswith("..."))
+
+  def test_format_http_error_preserves_request_id_on_long_graph_message(self):
+    payload = {
+        "error": {
+            "code": "TooManyRequests",
+            "message": "throttled " + ("y" * 500),
+            "innerError": {"request-id": "req-777"},
+        }
+    }
+    resp = FakeResponse(json.dumps(payload), payload=payload)
+    formatted = redactor.format_http_error(resp)
+    self.assertLessEqual(len(formatted), redactor.DEFAULT_HTTP_ERROR_MAX_LEN)
+    self.assertIn("code=TooManyRequests", formatted)
+    self.assertIn("request_id=req-777", formatted)
     self.assertTrue(formatted.endswith("..."))
 
   def test_format_http_error_strips_embedded_secret(self):
