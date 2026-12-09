@@ -27,6 +27,12 @@ from util.constants import GRAPH_BASE_URL
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+# A plain address such as '-ops@example.com' has to stay intact in batch files
+# that other tools read. The character set leaves out everything a spreadsheet
+# formula needs to call a function or reference another document.
+_PLAIN_EMAIL_RE = re.compile(
+    r"^[+-][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
+)
 DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (10, 30)
 _MAX_ERROR_TEXT_LEN = 300
 
@@ -39,6 +45,7 @@ def sanitize_csv_cell(value: Any) -> Any:
       and value[0] in _FORMULA_PREFIXES
       and value != "-"
       and not _NUMERIC_RE.fullmatch(value)
+      and not _PLAIN_EMAIL_RE.fullmatch(value)
   ):
     return "'" + value
   return value
@@ -51,13 +58,14 @@ def sanitize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
       sanitize_csv_cell(col) if isinstance(col, str) else col
       for col in sanitized.columns
   ]
-  for col in sanitized.columns:
-    series = sanitized[col]
+  # Columns are addressed by position so repeated column names are handled.
+  for idx in range(sanitized.shape[1]):
+    series = sanitized.iloc[:, idx]
     dtype = series.dtype
     if isinstance(dtype, pd.CategoricalDtype):
-      sanitized[col] = series.astype(object).map(sanitize_csv_cell)
+      sanitized.isetitem(idx, series.astype(object).map(sanitize_csv_cell))
     elif pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype):
-      sanitized[col] = series.map(sanitize_csv_cell)
+      sanitized.isetitem(idx, series.map(sanitize_csv_cell))
   return sanitized
 
 

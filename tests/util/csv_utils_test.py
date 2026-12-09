@@ -54,6 +54,31 @@ class CsvFormattingTest(unittest.TestCase):
     self.assertEqual(csv_utils.sanitize_csv_cell(3.14), 3.14)
     self.assertIsNone(csv_utils.sanitize_csv_cell(None))
 
+  def test_preserves_plain_addresses_with_leading_sign(self):
+    for sample in ["-ops@example.com", "+tag@example.co.uk"]:
+      with self.subTest(sample=sample):
+        self.assertEqual(csv_utils.sanitize_csv_cell(sample), sample)
+
+  def test_prefixes_address_like_cells_with_formula_syntax(self):
+    samples = [
+        "=ops@example.com",
+        "@ops@example.com",
+        "-SUM(1)@example.com",
+        "+cmd|' /C calc'!A0@example.com",
+        "-a b@example.com",
+        "-ops@example.com\n=CMD()",
+    ]
+    for sample in samples:
+      with self.subTest(sample=sample):
+        self.assertEqual(csv_utils.sanitize_csv_cell(sample), "'" + sample)
+
+  def test_sanitize_dataframe_handles_repeated_column_names(self):
+    df = pd.DataFrame([["=a", 1, "-b"]], columns=["x", "n", "x"])
+    sanitized = csv_utils.sanitize_dataframe(df)
+    self.assertEqual(sanitized.values.tolist(), [["'=a", 1, "'-b"]])
+    self.assertEqual(list(sanitized.columns), ["x", "n", "x"])
+    self.assertEqual(df.values.tolist(), [["=a", 1, "-b"]])
+
   def test_safe_to_csv_normalizes_columns_and_string_cells_keeps_numerics(self):
     df = pd.DataFrame({
         "=Header": ["=1+1", "user@example.com"],
