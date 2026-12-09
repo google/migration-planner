@@ -21,6 +21,7 @@ import pandas as pd
 import psutil
 import requests
 import urllib3
+from core import cert_auth
 from util.auth_manager import TokenManager
 from util.connectors import UrlInvoker
 from util.enums import FailureType
@@ -548,10 +549,9 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.build_config_view()
     self.view_config.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
-
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
+    self._mount_cleanup_button()
     self.btn_action_primary.configure(
         text="Get migration estimates",
         command=self.start_scan,
@@ -567,6 +567,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
         text="Stop scan",
@@ -576,6 +577,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         width=180,
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
+    self._mount_export_log_controls()
 
   def show_results_content(self, data):
     try:
@@ -740,8 +742,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -753,20 +754,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -776,7 +764,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       self.selected_page_size = "50"
       self.render_paginated_view(0)
     except Exception as e:
-      print(f"ERROR in show_results_content: {e}")
+      run_logger.log_exception("Error in show_results_content", (type(e), e, e.__traceback__))
       for w in self.view_results.winfo_children():
         w.destroy()
       ctk.CTkLabel(
@@ -1087,7 +1075,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       except:
         pass
     except Exception as e:
-      print(f"ERROR in render_paginated_view: {e}")
+      run_logger.log_exception("Error in render_paginated_view", (type(e), e, e.__traceback__))
       ctk.CTkLabel(
           self.paginated_frame,
           text=f"Error rendering batch details: {e}",
@@ -1373,6 +1361,89 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     if hasattr(self, "last_scan_data"):
       self.export_report(self.last_scan_data)
 
+  def _clear_log_footer_controls(self):
+    for attr in ("btn_export_logs", "chk_redact_pii", "btn_cleanup_data"):
+      widget = getattr(self, attr, None)
+      if widget is not None:
+        widget.destroy()
+        setattr(self, attr, None)
+
+  def _mount_export_log_controls(self):
+    self.btn_export_logs = ctk.CTkButton(
+        self.footer,
+        text="Export logs",
+        command=self.export_logs,
+        fg_color=COLOR_TONAL_BG,
+        text_color=COLOR_TONAL_TEXT,
+        hover_color=COLOR_TONAL_HOVER,
+        border_width=0,
+        font=FONT_BODY_BOLD,
+        width=120,
+        height=40,
+        corner_radius=20,
+    )
+    self.btn_export_logs.pack(side="right", pady=15)
+
+    self.chk_redact_pii = ctk.CTkCheckBox(
+        self.footer,
+        text="Redact PII when exporting logs",
+        variable=self.redact_pii_on_export,
+        corner_radius=4,
+        fg_color=COLOR_PRIMARY,
+        border_color=COLOR_TEXT_SUB,
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_TEXT_SUB,
+    )
+    self.chk_redact_pii.pack(side="right", padx=(0, 12), pady=15)
+
+  def _mount_cleanup_button(self):
+    self.btn_cleanup_data = ctk.CTkButton(
+        self.footer,
+        text="Clean Up Local Logs & Cache",
+        command=self.cleanup_local_data,
+        fg_color="transparent",
+        border_width=1,
+        border_color=COLOR_OUTLINE,
+        text_color=COLOR_PRIMARY,
+        hover_color=COLOR_SECONDARY_HOVER,
+        font=FONT_BODY_MEDIUM,
+        width=210,
+        height=36,
+        corner_radius=18,
+    )
+    self.btn_cleanup_data.pack(side="left", padx=(25, 0), pady=15)
+
+  def cleanup_local_data(self):
+    """Deletes local run logs and cached certificates/audit artifacts after confirmation."""
+    confirmed = messagebox.askyesno(
+        title="Clean Up Local Logs & Cache",
+        message=(
+            "Remove local log files and cached session certificates?\n"
+            "Exported CSV reports will not be deleted."
+        ),
+        parent=self,
+    )
+    if not confirmed:
+      return
+    try:
+      counts = run_logger.cleanup_local_data(
+          cache_dirs=(os.path.join(cert_auth.get_project_root(), "certificate"),)
+      )
+      messagebox.showinfo(
+          title="Cleanup Complete",
+          message=(
+              f"Removed {counts['log_files']} log file(s) and "
+              f"{counts['cache_dirs']} cache folder(s)."
+          ),
+          parent=self,
+      )
+    except Exception as e:
+      messagebox.showerror(
+          title="Cleanup Failed",
+          message=f"Could not clean up local data: {e}",
+          parent=self,
+      )
+
   def export_logs(self):
     """Exports logs accumulated so far asynchronously and non-disruptively."""
     try:
@@ -1386,10 +1457,12 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       if not f:
         return
 
+      redact_pii = bool(self.redact_pii_on_export.get())
+
       # Logs are flushed to the live run file per line; copy it off the UI thread.
       def _write_logs_to_disk():
         try:
-          run_logger.export_to(f)
+          run_logger.export_to(f, redact_pii=redact_pii)
         except Exception as e:
           self.log_msg(f"Failed to export logs to {f}: {e}")
 
@@ -1653,7 +1726,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
-      print(f"Process failed: {e}")
+      run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
@@ -2139,7 +2212,8 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     except Exception as e:
       self.log_msg(f"Critical integration trap within Chat phase: {e}")
-      import traceback
-
-      traceback.print_exc()
+      run_logger.log_exception(
+          "Critical integration trap within Chat phase",
+          (type(e), e, e.__traceback__),
+      )
 

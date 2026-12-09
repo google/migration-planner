@@ -26,6 +26,7 @@ from typing import Any, Callable
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from util import redactor
 from util.constants import TOKEN_URL_TEMPLATE
 
 
@@ -58,6 +59,10 @@ class TokenManager:
     self.tenant_id = tenant_id
     self.apps = list(zip(client_ids, client_secrets))
     self._client_secrets = dict(self.apps)
+    redactor.register_context(tenant_id=tenant_id)
+    for cid, secret in self.apps:
+      redactor.register_context(client_id=cid)
+      redactor.register_secret(secret)
     self.concurrency = concurrency
     self.retries = retries
     self.backoff = backoff
@@ -135,6 +140,7 @@ class TokenManager:
 
         token_response = response.json()
         token = token_response["access_token"]
+        redactor.register_secret(token)
         expires_in = token_response.get("expires_in", 3599)
 
         token_data = {
@@ -177,12 +183,18 @@ class TokenManager:
         self.log_msg("info", signed_in_msg, current_logger)
 
       except requests.exceptions.RequestException as error:
-        error_text = ""
+        error_summary = ""
         if error.response is not None:
-          error_text = f": {error.response.text}"
-        self.log_msg("error", f"Auth failed for app {client_id[:5]}: {error}{error_text}", current_logger)
+          formatted = redactor.format_http_error(error.response)
+          if formatted:
+            error_summary = f": {formatted}"
+        self.log_msg(
+            "error",
+            f"Auth failed for app {client_id[:5]}{error_summary}",
+            current_logger,
+        )
         raise ConnectionError(
-            f"Authentication failed. Verify credentials. Details: {error_text}"
+            f"Authentication failed. Verify credentials.{error_summary}"
         ) from error
 
   def refresh_token_data(self, token_data: dict[str, Any], current_logger: Callable[[str], None] = None) -> bool:    # backward compatibility
@@ -209,7 +221,9 @@ class TokenManager:
       response.raise_for_status()
       token_response = response.json()
 
-      token_data["token"] = token_response["access_token"]
+      new_token = token_response["access_token"]
+      redactor.register_secret(new_token)
+      token_data["token"] = new_token
       expires_in = token_response.get("expires_in", 3599)
       token_data["expires_at"] = time.time() + int(expires_in) - 900
       return True

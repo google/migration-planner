@@ -23,6 +23,8 @@ import time
 import types
 from typing import Any, TextIO
 
+from util import redactor
+
 logger = logging.getLogger(__name__)
 
 
@@ -95,16 +97,25 @@ class AuditLogger:
   def __init__(self, output_dir: str) -> None:
     self.output_dir = output_dir
     self._lock = threading.Lock()
-    os.makedirs(self.output_dir, exist_ok=True)
+    os.makedirs(self.output_dir, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+      try:
+        os.chmod(self.output_dir, 0o700)
+      except OSError:
+        pass
     target_path = os.path.join(self.output_dir, "audit_events.jsonl")
     # Open stream once on instantiation to avoid repeated system syscalls.
-    self._handle = open(target_path, "a", encoding="utf-8")
+    if os.name == "posix":
+      fd = os.open(target_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+      self._handle = os.fdopen(fd, "a", encoding="utf-8")
+    else:
+      self._handle = open(target_path, "a", encoding="utf-8")
 
   def log_event(self, payload: dict[str, Any]) -> None:
     """Pushes pre-parsed serialization through persistent stream."""
     copy_payload = payload.copy()
     copy_payload["_log_time"] = str(datetime.utcnow())
-    log_line = json.dumps(copy_payload) + "\n"
+    log_line = redactor.sanitize_secrets(json.dumps(copy_payload)) + "\n"
 
     with self._lock:
       # Minimum time held in contention, strictly writing text to write buffer.
