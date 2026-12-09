@@ -25,6 +25,7 @@ from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
 from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculate_batch_duration
 from util.enums import FailureType
+from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
 from util import run_logger
 
 class MigrationEstimatorTool(ctk.CTk):
@@ -1674,30 +1675,72 @@ class MigrationEstimatorTool(ctk.CTk):
         raise Exception("Missing Credentials for Hierarchical Scan.")
 
       # Determine scopes based on what is missing
-      required_scopes = ["User.Read.All"]
-      if (config.scan_email and not have_email) or (config.scan_encrypted_email and not have_encrypted_email):
-        required_scopes.append("Mail.Read")
+      required_scopes: list[Any] = ["User.Read.All"]
+      allowed_scopes: set[str] = {"User.Read.All"}
+
+      needs_encrypted_email = (
+          config.scan_encrypted_email and not have_encrypted_email
+      )
+      needs_standard_email = (config.scan_email and not have_email) or (
+          config.scan_shared_mail_boxes and not have_shared_mails
+      )
+      if needs_encrypted_email:
+        required_scopes.append(
+            ScopeRequirement(
+                "Mail.Read",
+                alternatives=("Mail.ReadWrite",),
+                rbac_fallback_allowed=True,
+            )
+        )
+        allowed_scopes.update({"Mail.Read", "Mail.ReadBasic.All"})
+      elif needs_standard_email:
+        required_scopes.append(
+            ScopeRequirement(
+                "Mail.ReadBasic.All",
+                alternatives=("Mail.Read", "Mail.ReadWrite"),
+                rbac_fallback_allowed=True,
+            )
+        )
+        allowed_scopes.update({"Mail.ReadBasic.All", "Mail.Read"})
+
       if config.scan_contact and not have_contact:
         required_scopes.append("Contacts.Read")
+        allowed_scopes.add("Contacts.Read")
       if config.scan_calendar and not have_calendar:
         required_scopes.append("Calendars.Read")
+        allowed_scopes.add("Calendars.Read")
       if config.scan_shared_mail_boxes and not have_shared_mails:
         required_scopes.append("MailboxSettings.Read")
-        if not ((config.scan_email and not have_email) or (config.scan_encrypted_email and not have_encrypted_email)):          # If Email Scan is disabled then add Mail.Read as otherwise Mail.Read is already added
-          required_scopes.append("Mail.Read")
+        allowed_scopes.add("MailboxSettings.Read")
       if config.scan_in_place_archives and not have_in_place_archives:
         required_scopes.append("MailboxFolder.Read.All")
+        allowed_scopes.add("MailboxFolder.Read.All")
       if config.scan_group_mail_boxes and not have_group_mailboxes:
         required_scopes.append("Group.Read.All")
+        allowed_scopes.add("Group.Read.All")
 
-      manager.authenticate_all(self.log_msg, required_scopes=required_scopes)
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=required_scopes,
+          allowed_scopes=allowed_scopes,
+      )
       if one_token_per_app_manager:
-        aux_scopes = ["User.Read.All"]
+        aux_scopes: list[Any] = ["User.Read.All"]
         if config.scan_in_place_archives and not have_in_place_archives:
           aux_scopes.append("MailboxFolder.Read.All")
         if config.scan_email and config.recursive_email_scan and not have_email:
-          aux_scopes.append("Mail.Read")
-        one_token_per_app_manager.authenticate_all(self.log_msg, required_scopes=aux_scopes)
+          aux_scopes.append(
+              ScopeRequirement(
+                  "Mail.ReadBasic.All",
+                  alternatives=("Mail.Read", "Mail.ReadWrite"),
+                  rbac_fallback_allowed=True,
+              )
+          )
+        one_token_per_app_manager.authenticate_all(
+            self.log_msg,
+            required_scopes=aux_scopes,
+            allowed_scopes=allowed_scopes,
+        )
     else:
       self.log_msg(
           "Skipping Authentication (All required data present in CSV)."
@@ -2585,6 +2628,7 @@ class MigrationEstimatorTool(ctk.CTk):
         "df": df_output,
         "buckets": buckets,
     }
+    self.log_msg(TEARDOWN_REMINDER)
     self.ui_update("phase_status", source="plan_generation", status="complete")
     time.sleep(2)
     self.ui_update("complete", data=result_data)

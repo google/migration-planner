@@ -30,6 +30,7 @@ import requests
 from core import cert_auth
 from util.auth_manager import TokenManager
 from util.constants import THROTTLING_STATUS_CODES, TOKEN_URL_TEMPLATE
+from util.scope_validator import validate_sharepoint_token_roles
 
 logger = logging.getLogger(__name__)
 
@@ -185,11 +186,50 @@ class CertTokenManager(TokenManager):
       token_resp = response.json()
       access_token = token_resp["access_token"]
       expires_in = int(token_resp.get("expires_in", 3599))
+
+      granted_roles: set[str] = set()
+      unexpected_roles: set[str] = set()
+      high_privilege_roles: set[str] = set()
+      try:
+        sp_validation = validate_sharepoint_token_roles(access_token)
+        granted_roles = sp_validation.granted_roles
+        unexpected_roles = sp_validation.unexpected_roles
+        high_privilege_roles = sp_validation.high_privilege_roles
+        roles_summary = (
+            ", ".join(sorted(granted_roles)) if granted_roles else "(none)"
+        )
+        msg = (
+            f"App {client_id[:5]}...: effective SharePoint REST roles for "
+            f"{sharepoint_domain}: {roles_summary}"
+        )
+        logger.info(msg)
+        if current_logger:
+          current_logger(msg)
+        if unexpected_roles or high_privilege_roles:
+          flagged = sorted(unexpected_roles | high_privilege_roles)
+          warn_msg = (
+              f"[WARNING] App {client_id[:5]}...: SharePoint REST token for "
+              f"{sharepoint_domain} carries elevated/unexpected permissions: "
+              f"{', '.join(flagged)}. Only SharePoint Sites.Read.All (or "
+              "Sites.Selected for CSV-scoped scans) is needed."
+          )
+          logger.warning(warn_msg)
+          if current_logger:
+            current_logger(warn_msg)
+      except Exception as decode_err:  # pylint: disable=broad-except
+        logger.debug(
+            "Skipping SharePoint JWT role inspection for non-JWT token: %s",
+            decode_err,
+        )
+
       return {
           "token": access_token,
           "expires_at": time.time() + expires_in - 600,
           "client_id": client_id,
           "domain": sharepoint_domain,
+          "roles": granted_roles,
+          "unexpected_roles": unexpected_roles,
+          "high_privilege_roles": high_privilege_roles,
       }
     except requests.exceptions.RequestException as error:
       error_detail = ""
@@ -219,6 +259,7 @@ class CertTokenManager(TokenManager):
       self,
       sharepoint_domain: str,
       current_logger: Optional[Callable[[str], None]] = None,
+      confirm_overprivileged: Optional[Callable[[str, set[str]], bool]] = None,
   ) -> None:
     """Initializes token slots for a SharePoint domain if not already present."""
     with self._lock:
@@ -229,6 +270,15 @@ class CertTokenManager(TokenManager):
         token_data = self._acquire_token_for_domain(
             client_id, sharepoint_domain, current_logger
         )
+        flagged = token_data.get("unexpected_roles", set()) | token_data.get(
+            "high_privilege_roles", set()
+        )
+        if flagged and confirm_overprivileged is not None:
+          if not confirm_overprivileged(client_id, flagged):
+            raise ValueError(
+                f"Scan cancelled by user due to elevated SharePoint permissions "
+                f"on App {client_id[:5]}: {', '.join(sorted(flagged))}"
+            )
         for _ in range(self.concurrency):
           domain_queue.put(token_data)
       self._domain_queues[sharepoint_domain] = domain_queue
