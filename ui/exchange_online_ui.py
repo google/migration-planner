@@ -18,6 +18,7 @@ import urllib.parse
 import webbrowser
 
 from util.connectors import TokenManager, UrlInvoker
+from util import local_storage
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
 from util.constants import *
@@ -2537,15 +2538,16 @@ class MigrationEstimatorTool(ctk.CTk):
     df_output = df_output[final_columns]
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join("outputs", ts)
-    os.makedirs(output_dir, exist_ok=True)
+    output_dir = local_storage.get_outputs_dir(ts)
 
     report_path = os.path.join(output_dir, f"user_report_{ts}.csv")
 
     df_output.to_csv(report_path, index=False)
+    local_storage.restrict_file_permissions(report_path)
 
-    batches_dir = os.path.join(output_dir, "suggested batches")
-    os.makedirs(batches_dir, exist_ok=True)
+    batches_dir = local_storage.ensure_private_dir(
+        os.path.join(output_dir, "suggested batches")
+    )
 
     unique_batches = df_output["Suggested Batch"].unique()
     for batch in unique_batches:
@@ -2558,6 +2560,7 @@ class MigrationEstimatorTool(ctk.CTk):
       safe_name = batch.replace(" ", "")
       batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
       batch_export.to_csv(batch_path, index=False)
+      local_storage.restrict_file_permissions(batch_path)
 
     result_data = {
         "total_users": len(df),
