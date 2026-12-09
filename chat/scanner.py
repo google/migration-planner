@@ -99,7 +99,7 @@ class MigrationScanner:
       return 0
 
     count = 0
-    base_url = f"{GRAPH_BASE_URL}/chats/{chat_id}/messages?$top=50&$select=id"
+    base_url = f"{GRAPH_BASE_URL}/chats/{chat_id}/messages?$top=50"
     token_data = token_manager.get_valid_token_slot()
     token = token_data["token"]
     session = token_manager.get_session()
@@ -138,10 +138,7 @@ class MigrationScanner:
 
         async def _chat_probe(skip_value: int) -> bool:
           def _sync_probe():
-            test_url = (
-                f"{GRAPH_BASE_URL}/chats/{chat_id}/messages"
-                f"?$top=1&$skip={skip_value}&$select=id"
-            )
+            test_url = f"{GRAPH_BASE_URL}/chats/{chat_id}/messages?$top=1&$skip={skip_value}"
             response = self.client.get_with_retry(
                 session,
                 test_url,
@@ -190,7 +187,7 @@ class MigrationScanner:
     pages = 0
     next_link = (
         f"{GRAPH_BASE_URL}/teams/{team_id}/channels/"
-        f"{channel_id}/messages?$top=50&$select=id"
+        f"{channel_id}/messages?$top=50"
     )
     hit_limit = False
     headers = {"Authorization": f"Bearer {token_data['token']}"}
@@ -240,7 +237,7 @@ class MigrationScanner:
         async def _chan_probe(skip_value: int) -> bool:
           test_url = (
               f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
-              f"/messages?$top=1&$skip={skip_value}&$select=id"
+              f"/messages?$top=1&$skip={skip_value}"
           )
           probe_data, probe_status = await self.client.get_with_retry_async(
               session,
@@ -267,10 +264,7 @@ class MigrationScanner:
           root_count = 10000  # Fallback if density estimation fails
 
           try:
-            latest_url = (
-                f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
-                "/messages?$top=1&$select=id,createdDateTime"
-            )
+            latest_url = f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}/messages?$top=1"
             latest_data, _ = await self.client.get_with_retry_async(
                 session,
                 latest_url,
@@ -285,10 +279,7 @@ class MigrationScanner:
                 latest_value[0].get("createdDateTime") if latest_value else None
             )
 
-            url_10k = (
-                f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
-                "/messages?$top=1&$skip=10000&$select=id,createdDateTime"
-            )
+            url_10k = f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}/messages?$top=1&$skip=10000"
             data_10k, _ = await self.client.get_with_retry_async(
                 session,
                 url_10k,

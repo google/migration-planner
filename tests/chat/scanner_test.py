@@ -852,8 +852,8 @@ class TestChatScannerService(unittest.TestCase):
         self.token_data
     )
 
-  def test_process_single_chat_selects_member_ids_only(self):
-    """Verify chat member queries request $select=id."""
+  def test_process_single_chat_omits_select_for_chat_members(self):
+    """Verify chat member queries omit $select (unsupported by Graph)."""
     scanner_mock = mock.Mock()
     scanner_mock.count_chat_messages.return_value = 3
     members_resp = mock.Mock()
@@ -868,11 +868,12 @@ class TestChatScannerService(unittest.TestCase):
     self.assertEqual(msg_count, 3)
     self.assertEqual(member_count, 2)
     called_url = self.client.get_with_retry.call_args[0][1]
-    self.assertTrue(called_url.endswith("/chats/chat_123/members?$select=id"))
+    self.assertTrue(called_url.endswith("/chats/chat_123/members"))
+    self.assertNotIn("$select", called_url)
 
 
 class TestGraphSelectQueryParams(unittest.TestCase):
-  """Verify Chat and Teams Graph endpoints specify explicit $select fields."""
+  """Verify Chat and Teams Graph endpoints only send $select where supported."""
 
   def setUp(self):
     self.client = mock.Mock(spec=GraphBatchClient)
@@ -884,7 +885,7 @@ class TestGraphSelectQueryParams(unittest.TestCase):
     self.session = mock.Mock()
     self.token_manager.get_session.return_value = self.session
 
-  def test_count_chat_messages_uses_select_id(self):
+  def test_count_chat_messages_omits_unsupported_select(self):
     requested_urls = []
 
     def mock_get(*args, **kwargs):
@@ -894,7 +895,7 @@ class TestGraphSelectQueryParams(unittest.TestCase):
       if len(requested_urls) <= 15:
         resp.json.return_value = {
             "value": [{"id": f"m{i}"} for i in range(50)],
-            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/chats/c1/messages?$top=50&$select=id&page={len(requested_urls)}",
+            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/chats/c1/messages?$top=50&page={len(requested_urls)}",
         }
       elif "$skip=" in url:
         resp.json.return_value = {"value": []}
@@ -905,13 +906,11 @@ class TestGraphSelectQueryParams(unittest.TestCase):
     self.client.get_with_retry.side_effect = mock_get
     self.scanner.count_chat_messages(self.token_manager, "c1")
 
-    self.assertIn("$select=id", requested_urls[0])
-    skip_urls = [u for u in requested_urls if "$skip=" in u]
-    self.assertTrue(skip_urls)
-    for url in skip_urls:
-      self.assertIn("$select=id", url)
+    self.assertTrue(requested_urls)
+    for url in requested_urls:
+      self.assertNotIn("$select", url)
 
-  def test_count_channel_messages_async_uses_select_params(self):
+  def test_count_channel_messages_async_select_only_on_channel_metadata(self):
     requested_urls = []
 
     async def _run():
@@ -926,7 +925,7 @@ class TestGraphSelectQueryParams(unittest.TestCase):
           if call_idx < 16:
             return {
                 "value": [{"id": "1"}],
-                "@odata.nextLink": f"http://dummy/messages?$top=50&$select=id&p={call_idx}",
+                "@odata.nextLink": f"http://dummy/messages?$top=50&p={call_idx}",
             }, 200
           return {"value": [{"id": "1"}]}, 200
         if "$skip=10000" in url:
@@ -946,18 +945,14 @@ class TestGraphSelectQueryParams(unittest.TestCase):
 
     asyncio.run(_run())
 
-    self.assertIn("$select=id", requested_urls[0])
-    probe_urls = [u for u in requested_urls if "$skip=" in u and "$skip=10000" not in u]
-    self.assertTrue(all("$select=id" in u for u in probe_urls))
-    density_urls = [
-        u for u in requested_urls
-        if ("$top=1" in u and "$skip=" not in u)
-        or "$skip=10000" in u
-        or "/channels/channel_id?" in u
-    ]
-    self.assertEqual(len(density_urls), 3)
-    for url in density_urls:
-      self.assertIn("$select=id,createdDateTime", url)
+    message_urls = [u for u in requested_urls if "/messages" in u]
+    self.assertTrue(message_urls)
+    for url in message_urls:
+      self.assertNotIn("$select", url)
+
+    channel_urls = [u for u in requested_urls if "/channels/channel_id?" in u]
+    self.assertEqual(len(channel_urls), 1)
+    self.assertIn("$select=id,createdDateTime", channel_urls[0])
 
   def test_channel_and_team_details_batches_use_select(self):
     captured_urls = []
