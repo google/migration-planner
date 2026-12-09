@@ -20,21 +20,18 @@ import unittest
 from chat.scanner import MigrationScanner
 from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
-from util.db_manager import DatabaseManager
 from util.state_registry import MetricsRegistry
 
 
 class TestMigrationScanner(unittest.TestCase):
 
   def setUp(self):
-    self.db = mock.Mock(spec=DatabaseManager)
-    self.db.get_processed_channel.return_value = None
     self.client = mock.Mock(spec=GraphBatchClient)
     self.metrics = mock.Mock(spec=MetricsRegistry)
     self.token_manager = mock.Mock(spec=TokenManager)
 
     self.scanner = MigrationScanner(
-        db=self.db, client=self.client, metrics=self.metrics
+        client=self.client, metrics=self.metrics
     )
 
     self.token_data = {"token": "fake_token"}
@@ -71,7 +68,6 @@ class TestMigrationScanner(unittest.TestCase):
       self.assertEqual(root_count, 10000)
       self.assertEqual(reply_count, 5000)
       self.assertEqual(total, 15000)
-      self.assertTrue(self.db.save_processed_channel.called)
 
     asyncio.run(_run())
 
@@ -114,7 +110,6 @@ class TestMigrationScanner(unittest.TestCase):
       self.assertEqual(root_count, 20000)
       self.assertEqual(reply_count, 10000)
       self.assertEqual(total, 30000)
-      self.assertTrue(self.db.save_processed_channel.called)
 
     asyncio.run(_run())
 
@@ -152,7 +147,6 @@ class TestMigrationScanner(unittest.TestCase):
       self.assertEqual(root_count, 5000)
       self.assertEqual(reply_count, 2500)
       self.assertEqual(total, 7500)
-      self.assertTrue(self.db.save_processed_channel.called)
 
     asyncio.run(_run())
 
@@ -182,7 +176,6 @@ class TestMigrationScanner(unittest.TestCase):
   def test_fetch_user_chat_counts_batch_with_pagination(self):
     """Verify fetch_user_chat_counts_batch handles pagination via nextLink correctly."""
     users = [{"id": "user1"}, {"id": "user2"}]
-    self.scanner.db.get_processed_user.return_value = None
     self.scanner.chat_batch_limiter = mock.Mock()
 
     call_count = 0
@@ -226,20 +219,52 @@ class TestMigrationScanner(unittest.TestCase):
 
     self.client.execute_batch_request.side_effect = mock_batch
 
-    counts = self.scanner.fetch_user_chat_counts_batch(self.token_manager, users)
+    counts, discovered = self.scanner.fetch_user_chat_counts_batch(
+        self.token_manager, users
+    )
 
     self.assertEqual(call_count, 2)
-    self.assertEqual(counts["user1"], ["chat1", "chat2", "chat4"])
-    self.assertEqual(counts["user2"], ["chat3"])
-    
-    # Verify both users were saved to the database manager with their aggregated chat sets
-    self.scanner.db.save_processed_user.assert_any_call("user1", ["chat1", "chat2", "chat4"])
-    self.scanner.db.save_processed_user.assert_any_call("user2", ["chat3"])
+    self.assertEqual(counts["user1"], 3)
+    self.assertEqual(counts["user2"], 1)
+    self.assertEqual(discovered, {"chat1", "chat2", "chat3", "chat4"})
+
+  def test_fetch_user_chat_counts_batch_deduplicates_across_pages(self):
+    """Verify chats shifting across @odata.nextLink pages are only counted once."""
+    users = [{"id": "user1"}]
+    self.scanner.chat_batch_limiter = mock.Mock()
+    call_count = 0
+
+    def mock_batch(*args, **kwargs):
+      nonlocal call_count
+      call_count += 1
+      if call_count == 1:
+        return {
+            "0": {
+                "status": 200,
+                "body": {
+                    "value": [{"id": "chat1"}, {"id": "chat2"}],
+                    "@odata.nextLink": "https://graph.microsoft.com/v1.0/users/user1/chats?$skip=50",
+                },
+            }
+        }
+      return {
+          "0": {
+              "status": 200,
+              "body": {"value": [{"id": "chat2"}, {"id": "chat3"}]},
+          }
+      }
+
+    self.client.execute_batch_request.side_effect = mock_batch
+    counts, discovered = self.scanner.fetch_user_chat_counts_batch(
+        self.token_manager, users
+    )
+
+    self.assertEqual(counts["user1"], 3)
+    self.assertEqual(discovered, {"chat1", "chat2", "chat3"})
 
   def test_fetch_user_chat_counts_batch_includes_meeting_chats(self):
     """Verify fetch_user_chat_counts_batch includes meeting chats."""
     users = [{"id": "user1"}]
-    self.scanner.db.get_processed_user.return_value = None
     self.scanner.chat_batch_limiter = mock.Mock()
 
     def mock_batch(*args, **kwargs):
@@ -258,15 +283,16 @@ class TestMigrationScanner(unittest.TestCase):
 
     self.client.execute_batch_request.side_effect = mock_batch
 
-    counts = self.scanner.fetch_user_chat_counts_batch(self.token_manager, users)
+    counts, discovered = self.scanner.fetch_user_chat_counts_batch(
+        self.token_manager, users
+    )
 
-    self.assertEqual(counts["user1"], ["chat1", "19:meeting_A@thread.v2", "chat2"])
-    self.scanner.db.save_processed_user.assert_called_once_with("user1", ["chat1", "19:meeting_A@thread.v2", "chat2"])
+    self.assertEqual(counts["user1"], 3)
+    self.assertEqual(discovered, {"chat1", "19:meeting_A@thread.v2", "chat2"})
 
   def test_fetch_user_chat_counts_batch_deduplicates_across_users(self):
     """Verify fetch_user_chat_counts_batch deduplicates shared chats across users."""
     users = [{"id": "user1"}, {"id": "user2"}]
-    self.scanner.db.get_processed_user.return_value = None
     self.scanner.chat_batch_limiter = mock.Mock()
 
     def mock_batch(*args, **kwargs):
@@ -286,24 +312,79 @@ class TestMigrationScanner(unittest.TestCase):
       }
 
     self.client.execute_batch_request.side_effect = mock_batch
-    counts = self.scanner.fetch_user_chat_counts_batch(self.token_manager, users)
+    counts, discovered = self.scanner.fetch_user_chat_counts_batch(
+        self.token_manager, users
+    )
 
-    self.assertEqual(counts["user1"], ["chat1", "chat_shared", "19:meeting_shared"])
-    self.assertEqual(counts["user2"], ["chat2"])
+    self.assertEqual(counts["user1"], 3)
+    self.assertEqual(counts["user2"], 1)
+    self.assertEqual(
+        discovered, {"chat1", "chat_shared", "19:meeting_shared", "chat2"}
+    )
 
-  def test_sqlite_rerun_reuses_cached_chats_without_recrawl(self):
-    """Verify that rerunning against an existing SQLite DB reuses processed_chats and processed_users."""
-    real_db = DatabaseManager(":memory:")
-    try:
-      real_db.save_processed_user("u1", ["c1", "c2"])
-      real_db.save_processed_user("u2", ["c2", "c3"])
-      real_db.save_processed_chat("c2", 42)
+  def test_fetch_user_chat_counts_batch_reports_cumulative_unique_chats(self):
+    """Verify ui_callback receives accurate unique chat counts in memory."""
+    users = [{"id": "user1"}, {"id": "user2"}]
+    self.scanner.chat_batch_limiter = mock.Mock()
+    ui_callback = mock.Mock()
 
-      sample = real_db.get_random_discovered_chat_sample(1)
-      self.assertEqual(sample, ["c2"])
-      self.assertEqual(real_db.get_processed_chat("c2"), 42)
-    finally:
-      real_db.close()
+    self.client.execute_batch_request.return_value = {
+        "0": {
+            "status": 200,
+            "body": {"value": [{"id": "chat1"}, {"id": "chat_shared"}]},
+        },
+        "1": {
+            "status": 200,
+            "body": {"value": [{"id": "chat_shared"}, {"id": "chat2"}]},
+        },
+    }
+
+    self.scanner.fetch_user_chat_counts_batch(
+        self.token_manager, users, ui_callback=ui_callback
+    )
+
+    ui_callback.assert_called_once()
+    _, kwargs = ui_callback.call_args
+    self.assertEqual(kwargs["processed"], 2)
+    self.assertEqual(kwargs["cumulative"], 3)
+
+  def test_count_chat_messages_scans_live_and_skips_meeting_chats(self):
+    """Verify count_chat_messages skips meeting chats and paginates live."""
+    self.assertEqual(
+        self.scanner.count_chat_messages(
+            self.token_manager, "19:meeting_abc@thread.v2"
+        ),
+        0,
+    )
+    self.client.get_with_retry.assert_not_called()
+
+    page1 = mock.Mock()
+    page1.json.return_value = {
+        "value": [{"id": "m1"}, {"id": "m2"}],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/chats/c1/messages?next",
+    }
+    page2 = mock.Mock()
+    page2.json.return_value = {"value": [{"id": "m3"}]}
+    self.client.get_with_retry.side_effect = [page1, page2]
+
+    count = self.scanner.count_chat_messages(self.token_manager, "c1")
+    self.assertEqual(count, 3)
+    self.assertEqual(self.client.get_with_retry.call_count, 2)
+
+  def test_fetch_all_teams_graph_fetches_live_each_call(self):
+    """Verify fetch_all_teams_graph queries Graph fresh on every call."""
+    resp1 = mock.Mock(status_code=200)
+    resp1.json.return_value = {"value": [{"id": "t1", "displayName": "Team 1"}]}
+    resp2 = mock.Mock(status_code=200)
+    resp2.json.return_value = {"value": [{"id": "t2", "displayName": "Team 2"}]}
+    self.client.get_with_retry.side_effect = [resp1, resp2]
+
+    teams_first = self.scanner.fetch_all_teams_graph(self.token_manager)
+    teams_second = self.scanner.fetch_all_teams_graph(self.token_manager)
+
+    self.assertEqual(teams_first, [{"id": "t1", "displayName": "Team 1"}])
+    self.assertEqual(teams_second, [{"id": "t2", "displayName": "Team 2"}])
+    self.assertEqual(self.client.get_with_retry.call_count, 2)
 
   def test_fetch_all_users_graph_filters_non_user_mailboxes(self):
     """Verify fetch_all_users_graph filters out non-user mailboxes and guests."""
@@ -340,7 +421,6 @@ import pandas as pd
 class TestChatScannerService(unittest.TestCase):
 
   def setUp(self):
-    self.db = mock.Mock(spec=DatabaseManager)
     self.client = mock.Mock(spec=GraphBatchClient)
     self.metrics = mock.Mock(spec=MetricsRegistry)
     self.audit_logger = mock.Mock()
@@ -350,7 +430,6 @@ class TestChatScannerService(unittest.TestCase):
     self.ui_callback = mock.Mock()
 
     self.service = ChatScannerService(
-        db=self.db,
         client=self.client,
         metrics=self.metrics,
         audit_logger=self.audit_logger,
@@ -364,21 +443,6 @@ class TestChatScannerService(unittest.TestCase):
     self.token_manager.get_valid_token_slot.return_value = self.token_data
     self.session = mock.Mock()
     self.token_manager.get_session.return_value = self.session
-
-  def _configure_scanner_mock_db(self, scanner_mock):
-    chat_counts = scanner_mock.fetch_user_chat_counts_batch.return_value or {}
-    unique_chats = set()
-    for chats in chat_counts.values():
-      unique_chats.update(chats)
-    unique_chats_list = sorted(list(unique_chats))
-
-    scanner_mock.db.get_discovered_chat_count.return_value = len(unique_chats_list)
-    
-    def mock_sample(sample_size):
-      import random
-      return random.sample(unique_chats_list, min(sample_size, len(unique_chats_list)))
-      
-    scanner_mock.db.get_random_discovered_chat_sample.side_effect = mock_sample
 
   @mock.patch('pandas.read_csv')
   @mock.patch('os.path.exists')
@@ -435,11 +499,12 @@ class TestChatScannerService(unittest.TestCase):
     config.sample_percentage = 100.0
 
     scanner_mock = mock.Mock()
-    scanner_mock.fetch_user_chat_counts_batch.return_value = {"user1@test.com": ["chat1"], "user2@test.com": ["chat2"]}
+    scanner_mock.fetch_user_chat_counts_batch.return_value = (
+        {"user1@test.com": 1, "user2@test.com": 1},
+        {"chat1", "chat2"},
+    )
     scanner_mock.fetch_all_channels_for_teams_batch.return_value = {"team1": {"channels": 2, "all_channel_ids": ["ch1", "ch2"]}, "team2": {"channels": 1, "all_channel_ids": ["ch3"]}}
     scanner_mock.fetch_team_details_batch.return_value = {"team1": {"members": 5}, "team2": {"members": 3}}
-
-    self._configure_scanner_mock_db(scanner_mock)
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
@@ -485,16 +550,14 @@ class TestChatScannerService(unittest.TestCase):
     config.sample_percentage = 100.0
 
     scanner_mock = mock.Mock()
-    # Both users share 'chat_shared', user1 also has 'chat1'
-    scanner_mock.fetch_user_chat_counts_batch.return_value = {
-        "user1@test.com": ["chat1", "chat_shared"],
-        "user2@test.com": ["chat_shared"]
-    }
+    # Both users share 'chat_shared', user1 claims both and user2 claims 0
+    scanner_mock.fetch_user_chat_counts_batch.return_value = (
+        {"user1@test.com": 2, "user2@test.com": 0},
+        {"chat1", "chat_shared"},
+    )
     scanner_mock.fetch_all_channels_for_teams_batch.return_value = {}
     scanner_mock.fetch_team_details_batch.return_value = {}
     scanner_mock.fetch_users_joined_teams_batch.return_value = {}
-
-    self._configure_scanner_mock_db(scanner_mock)
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
@@ -542,13 +605,12 @@ class TestChatScannerService(unittest.TestCase):
         {"id": "guid_2", "userPrincipalName": "u2@test.com"},
     ]
     scanner_mock.fetch_all_teams_graph.return_value = []
-    scanner_mock.fetch_user_chat_counts_batch.return_value = {
-        "guid_1": ["c1", "c2", "c3"],
-        "guid_2": ["c4"],
-    }
+    scanner_mock.fetch_user_chat_counts_batch.return_value = (
+        {"guid_1": 3, "guid_2": 1},
+        {"c1", "c2", "c3", "c4"},
+    )
     scanner_mock.fetch_all_channels_for_teams_batch.return_value = {}
     scanner_mock.fetch_team_details_batch.return_value = {}
-    self._configure_scanner_mock_db(scanner_mock)
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
       mock_scanner_class.return_value = scanner_mock
@@ -620,12 +682,13 @@ class TestChatScannerService(unittest.TestCase):
     config.sample_percentage = 100.0
 
     scanner_mock = mock.Mock()
-    scanner_mock.fetch_user_chat_counts_batch.return_value = {"user1@test.com": ["chat1"], "user2@test.com": ["chat2"]}
+    scanner_mock.fetch_user_chat_counts_batch.return_value = (
+        {"user1@test.com": 1, "user2@test.com": 1},
+        {"chat1", "chat2"},
+    )
     scanner_mock.fetch_users_joined_teams_batch.return_value = {"team_resolved_1": "Team Resolved 1"}
     scanner_mock.fetch_all_channels_for_teams_batch.return_value = {"team_resolved_1": {"channels": 2, "all_channel_ids": ["ch1", "ch2"]}}
     scanner_mock.fetch_team_details_batch.return_value = {"team_resolved_1": {"members": 5}}
-
-    self._configure_scanner_mock_db(scanner_mock)
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
@@ -642,7 +705,152 @@ class TestChatScannerService(unittest.TestCase):
         self.assertEqual(result["total_users"], 2)
         self.assertEqual(result["total_teams"], 1)
         self.assertEqual(result["channels"], 2)
+        self.assertEqual(
+            result["team_display_names"], {"team_resolved_1": "Team Resolved 1"}
+        )
         scanner_mock.fetch_users_joined_teams_batch.assert_called_once()
+
+  def test_execute_scan_sampling_zero_discovered_chats(self):
+    """Verify sampling mode handles users with zero discovered chats cleanly."""
+    config = mock.Mock()
+    config.mode = "sampling"
+    config.user_source = "tenant"
+    config.csv_path = None
+    config.tenant_id = "tenant_zero"
+    config.percent = 10.0
+    config.sample_percentage = 10.0
+
+    scanner_mock = mock.Mock()
+    scanner_mock.fetch_all_users_graph.return_value = [
+        {"id": "guid_1", "userPrincipalName": "u1@test.com"},
+    ]
+    scanner_mock.fetch_all_teams_graph.return_value = []
+    scanner_mock.fetch_user_chat_counts_batch.return_value = (
+        {"guid_1": 0},
+        set(),
+    )
+    scanner_mock.fetch_all_channels_for_teams_batch.return_value = {}
+    scanner_mock.fetch_team_details_batch.return_value = {}
+
+    with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
+      mock_scanner_class.return_value = scanner_mock
+      self.service._scan_sampled_chats = mock.Mock(return_value=(0, 0, 0))
+      self.service._scan_sampled_channels_async = mock.AsyncMock(return_value=(0, 0))
+
+      result = self.service.execute_scan(config, self.token_manager, 10)
+
+      self.assertEqual(result["total_users"], 1)
+      self.assertEqual(result["private_chats"], 0)
+      self.service._scan_sampled_chats.assert_called_once_with(
+          self.token_manager, scanner_mock, [], 10
+      )
+
+  def test_execute_scan_sequential_tenants_do_not_mix_data(self):
+    """Verify scanning two tenants sequentially produces isolated results and display names."""
+    config_a = mock.Mock(
+        mode="sampling",
+        user_source="tenant",
+        csv_path=None,
+        tenant_id="tenant_a",
+        percent=100.0,
+        sample_percentage=100.0,
+    )
+    config_b = mock.Mock(
+        mode="sampling",
+        user_source="tenant",
+        csv_path=None,
+        tenant_id="tenant_b",
+        percent=100.0,
+        sample_percentage=100.0,
+    )
+
+    scanner_a = mock.Mock()
+    scanner_a.fetch_all_users_graph.return_value = [
+        {"id": "a_u1", "userPrincipalName": "a1@tenanta.com"}
+    ]
+    scanner_a.fetch_all_teams_graph.return_value = [
+        {"id": "a_t1", "displayName": "Tenant A Team"}
+    ]
+    scanner_a.fetch_user_chat_counts_batch.return_value = (
+        {"a_u1": 2},
+        {"a_chat1", "a_chat2"},
+    )
+    scanner_a.fetch_all_channels_for_teams_batch.return_value = {
+        "a_t1": {"channels": 1, "all_channel_ids": ["a_ch1"], "private_channels": 0}
+    }
+    scanner_a.fetch_team_details_batch.return_value = {"a_t1": {"members": 4}}
+
+    scanner_b = mock.Mock()
+    scanner_b.fetch_all_users_graph.return_value = [
+        {"id": "b_u1", "userPrincipalName": "b1@tenantb.com"}
+    ]
+    scanner_b.fetch_all_teams_graph.return_value = [
+        {"id": "b_t1", "displayName": "Tenant B Team"}
+    ]
+    scanner_b.fetch_user_chat_counts_batch.return_value = (
+        {"b_u1": 1},
+        {"b_chat1"},
+    )
+    scanner_b.fetch_all_channels_for_teams_batch.return_value = {
+        "b_t1": {"channels": 2, "all_channel_ids": ["b_ch1", "b_ch2"], "private_channels": 1}
+    }
+    scanner_b.fetch_team_details_batch.return_value = {"b_t1": {"members": 7}}
+
+    with mock.patch(
+        'chat.chat_service.MigrationScanner', side_effect=[scanner_a, scanner_b]
+    ):
+      self.service._scan_sampled_chats = mock.Mock(
+          side_effect=[(20, 4, 2), (5, 2, 1)]
+      )
+      self.service._scan_sampled_channels_async = mock.AsyncMock(
+          side_effect=[(50, 1), (100, 2)]
+      )
+
+      result_a = self.service.execute_scan(config_a, self.token_manager, 10)
+      result_b = self.service.execute_scan(config_b, self.token_manager, 10)
+
+      self.assertEqual(result_a["private_chats"], 2)
+      self.assertEqual(result_a["team_display_names"], {"a_t1": "Tenant A Team"})
+      self.assertEqual(result_b["private_chats"], 1)
+      self.assertEqual(result_b["total_teams"], 1)
+      self.assertEqual(result_b["channels"], 2)
+      self.assertEqual(result_b["team_display_names"], {"b_t1": "Tenant B Team"})
+      self.assertNotIn("a_t1", result_b["t_map"])
+      self.assertNotIn("a1@tenanta.com", result_b["u_map"])
+
+  def test_scan_sampled_chats_bounded_futures(self):
+    """Verify _scan_sampled_chats processes all chats with bounded in-flight futures."""
+    scanner_mock = mock.Mock()
+    chat_ids = [f"chat_{i}" for i in range(12)]
+    self.service._process_single_chat = mock.Mock(
+        side_effect=lambda cid, *args: (True, 10, 2)
+    )
+
+    msgs, members, successes = self.service._scan_sampled_chats(
+        self.token_manager, scanner_mock, chat_ids, concurrency_val=2
+    )
+
+    self.assertEqual(msgs, 120)
+    self.assertEqual(members, 24)
+    self.assertEqual(successes, 12)
+    self.assertEqual(self.ui_callback.call_count, 12)
+    _, last_kwargs = self.ui_callback.call_args
+    self.assertEqual(last_kwargs["processed"], 12)
+    self.assertEqual(last_kwargs["cumulative"], 120)
+    self.token_manager.return_token_slot.assert_called_once_with(
+        self.token_data
+    )
+
+  def test_scan_sampled_chats_empty_pool(self):
+    """Verify _scan_sampled_chats handles an empty chat pool cleanly."""
+    scanner_mock = mock.Mock()
+    msgs, members, successes = self.service._scan_sampled_chats(
+        self.token_manager, scanner_mock, [], concurrency_val=4
+    )
+    self.assertEqual((msgs, members, successes), (0, 0, 0))
+    self.token_manager.return_token_slot.assert_called_once_with(
+        self.token_data
+    )
 
 
 if __name__ == "__main__":

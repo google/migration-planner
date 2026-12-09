@@ -13,3 +13,36 @@ data/
 test_*.py
 .DS_Store
 certificate/
+
+# Virtual environments
+venv/
+.venv/
+.env/
+
+# Environment files, secrets & certificates
+.env.*
+!.env.example
+certificates/
+certs/
+*.pfx
+*.pem
+*.p12
+*.key
+*.crt
+*.cer
+
+# Logs & exported tenant reports
+reports/
+*.log
+
+# Scratch & ad-hoc local debug files
+scratch/
+scratch_*
+debug_*.py
+debug_*.ps1
+tmp/
+temp/
+
+# OS & local tooling artifacts
+Thumbs.db
+.agents/
