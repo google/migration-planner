@@ -1144,9 +1144,8 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     max_sites_per_batch = max(1, int(self.val_eta_max_users))
 
     def _get_qps_from_license_count():
-      # Calculate number of licenses required
+      # Conservative single-wave FPS targets (25% discounted) by license tier.
       is_sp = getattr(self, "val_include_team_sites", False)
-      base_qps = 4.4 if is_sp else 4.8
 
       license_count = (
           licenseMetrics.get("totalAllotedUnits", {}).get("User", 0)
@@ -1154,17 +1153,14 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
 
       if license_count <= 1000:
-        qps = base_qps
-      elif license_count <= 5000:
-        qps = base_qps * 2
-      elif license_count <= 15000:
-        qps = base_qps * 3
-      elif license_count <= 50000:
-        qps = base_qps * 4
-      else:
-        qps = base_qps * 5
-
-      return qps * 0.8
+        return 4.5 if is_sp else 4.7
+      if license_count <= 5000:
+        return 7.0 if is_sp else 9.4
+      if license_count <= 15000:
+        return 9.0 if is_sp else 14.0
+      if license_count <= 50000:
+        return 11.0 if is_sp else 15.6
+      return 12.5 if is_sp else 16.7
 
     estimator = self.factory.get_files_estimator()
     qps_limit = _get_qps_from_license_count()

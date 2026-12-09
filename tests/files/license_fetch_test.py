@@ -206,8 +206,55 @@ class LicenseBannerAndEtaTest(unittest.TestCase):
         df.copy(), {"totalAllotedUnits": {"User": 20000, "Company": 0}}
     )
 
-    # 20k licenses is the 4x QPS tier (vs 1x for <=1,000).
-    self.assertAlmostEqual(eta_fallback / eta_licensed, 4.0, places=3)
+    # 20k licenses (15.6 FPS) vs <=1,000 fallback (4.7 FPS) for OneDrive.
+    self.assertAlmostEqual(eta_fallback / eta_licensed, 15.6 / 4.7, places=3)
+
+  def test_license_tier_fps_for_onedrive_and_sharepoint(self):
+    from ui.files_ui import FileMigrationEstimatorTool
+
+    class _RealEta:
+      def calculate_migration_eta(self, data):
+        return FileEstimator.calculate_migration_eta(None, data)
+
+    cases = [
+        (0, False, 4.7),
+        (1000, False, 4.7),
+        (1001, False, 9.4),
+        (5000, False, 9.4),
+        (5001, False, 14.0),
+        (15000, False, 14.0),
+        (15001, False, 15.6),
+        (50000, False, 15.6),
+        (50001, False, 16.7),
+        (0, True, 4.5),
+        (1000, True, 4.5),
+        (1001, True, 7.0),
+        (5000, True, 7.0),
+        (5001, True, 9.0),
+        (15000, True, 9.0),
+        (15001, True, 11.0),
+        (50000, True, 11.0),
+        (50001, True, 12.5),
+    ]
+    file_count = 360_000
+    df = pd.DataFrame([
+        {"Site Id": "a", "File Count": file_count, "Corpus Size": 1, "Resource Count": file_count},
+    ])
+
+    for license_count, is_sp, expected_fps in cases:
+      with self.subTest(license_count=license_count, is_sp=is_sp):
+        tool = object.__new__(FileMigrationEstimatorTool)
+        tool.val_parallel_batches = 1
+        tool.val_eta_max_users = 5000
+        tool.val_include_team_sites = is_sp
+        tool.factory = mock.Mock()
+        tool.factory.get_files_estimator.return_value = _RealEta()
+        tool.log_msg = mock.Mock()
+
+        _, _, total_eta, _ = tool.calculate_migration_batches(
+            df.copy(), {"totalAllotedUnits": {"User": license_count, "Company": 0}}
+        )
+        self.assertAlmostEqual(total_eta, (file_count / expected_fps) / 3600, places=5)
 
 
 if __name__ == "__main__":
