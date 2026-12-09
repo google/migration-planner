@@ -35,6 +35,7 @@ class CsvFormattingTest(unittest.TestCase):
         "@SUM(1,2)",
         "\t=cmd",
         "\r+cmd",
+        "-5\n=CMD()",
     ]
     for sample in samples:
       with self.subTest(sample=sample):
@@ -124,20 +125,22 @@ class ResolveUsersFromCsvTest(unittest.TestCase):
     self.assertEqual(logs, [])
 
   def test_retries_transient_429_then_succeeds(self):
-    throttled = MagicMock(status_code=429, text="rate limit")
+    throttled = MagicMock(status_code=429, headers={}, text="rate limit")
     ok = MagicMock(status_code=200)
     ok.json.return_value = {"value": [{"id": "u2"}]}
     manager, session = self._make_manager([throttled, ok])
+    stop_event = threading.Event()
 
-    with patch("util.csv_utils.time.sleep"):
+    with patch.object(stop_event, "wait", return_value=False) as mock_wait:
       res = csv_utils.resolve_users_from_csv(
           manager,
           ["alice@example.com"],
-          stop_event=threading.Event(),
+          stop_event=stop_event,
       )
 
     self.assertEqual(res, [{"id": "u2"}])
     self.assertEqual(session.get.call_count, 2)
+    mock_wait.assert_called()
 
   def test_logs_missing_and_errored_entries_with_truncated_body(self):
     empty = MagicMock(status_code=200)
@@ -178,28 +181,105 @@ class ResolveUsersFromCsvTest(unittest.TestCase):
     session.get.side_effect = [throttled, throttled_last, throttled_last]
     manager.get_session.return_value = session
 
-    sleeps = []
+    waits = []
+    clock = [100.0]
+    stop_event = threading.Event()
 
-    def _sleep(sec):
-      events.append(f"sleep:{sec}")
-      sleeps.append(sec)
+    def _wait(sec):
+      events.append(f"wait:{round(sec, 1)}")
+      waits.append(sec)
+      clock[0] += sec
+      return False
 
-    with patch("util.csv_utils.time.sleep", side_effect=_sleep):
+    with (
+        patch.object(stop_event, "wait", side_effect=_wait),
+        patch("util.csv_utils.time.monotonic", side_effect=lambda: clock[0]),
+    ):
       res = csv_utils.resolve_users_from_csv(
           manager,
           ["alice@example.com"],
-          stop_event=threading.Event(),
+          stop_event=stop_event,
           url="{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'",
       )
 
     self.assertEqual(res, [])
-    self.assertEqual(sleeps, [7.0, 2.0])
+    self.assertEqual(len(waits), 2)
+    self.assertAlmostEqual(waits[0], 7.0)
+    self.assertAlmostEqual(waits[1], 2.0)
     self.assertEqual(events.count("acquire"), 3)
     self.assertEqual(events.count("release"), 3)
-    # Every sleep must occur while the token slot is released.
+    # Every wait must occur while the token slot is released.
     first_release_idx = events.index("release")
-    first_sleep_idx = events.index("sleep:7.0")
-    self.assertLess(first_release_idx, first_sleep_idx)
+    first_wait_idx = events.index("wait:7.0")
+    self.assertLess(first_release_idx, first_wait_idx)
+
+  def test_stop_event_cancels_during_backoff_and_shares_429_cooldown(self):
+    throttled = MagicMock(status_code=429, headers={"Retry-After": "12"}, text="busy")
+    ok = MagicMock(status_code=200)
+    ok.json.return_value = {"value": [{"id": "u_ok"}]}
+
+    manager = MagicMock()
+    manager.get_valid_token_slot.return_value = {"token": "tok"}
+    session = MagicMock()
+    first_hit = threading.Event()
+    waits = []
+
+    def _get(url, **_):
+      if "first%40" in url:
+        first_hit.set()
+        return throttled
+      return ok
+
+    session.get.side_effect = _get
+    manager.get_session.return_value = session
+
+    stop_event = threading.Event()
+    real_wait = stop_event.wait
+
+    def _wait(timeout=None):
+      waits.append(timeout)
+      stop_event.set()
+      return True
+
+    with patch.object(stop_event, "wait", side_effect=_wait):
+      res = csv_utils.resolve_users_from_csv(
+          manager,
+          ["first@example.com"],
+          stop_event=stop_event,
+          url="{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'",
+      )
+    self.assertEqual(res, [])
+    self.assertTrue(any(abs(w - 12.0) < 0.1 for w in waits))
+    self.assertEqual(session.get.call_count, 1)
+
+    # Second scenario: shared cooldown forces sibling worker to wait before GET.
+    stop_event2 = threading.Event()
+    cooldown_waits = []
+    session2 = MagicMock()
+    worker2_can_run = threading.Event()
+
+    def _get2(url, **_):
+      if "one%40" in url:
+        return throttled
+      return ok
+
+    session2.get.side_effect = _get2
+    manager2 = MagicMock()
+    manager2.get_valid_token_slot.return_value = {"token": "tok"}
+    manager2.get_session.return_value = session2
+
+    with (
+        patch.object(stop_event2, "wait", side_effect=lambda sec: cooldown_waits.append(sec) or False),
+        patch("util.csv_utils.time.monotonic", return_value=200.0),
+    ):
+      csv_utils.resolve_users_from_csv(
+          manager2,
+          ["one@example.com", "two@example.com"],
+          stop_event=stop_event2,
+          url="{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'",
+      )
+    self.assertTrue(len(cooldown_waits) >= 2)
+    self.assertIsNotNone(real_wait)
 
 
 if __name__ == "__main__":

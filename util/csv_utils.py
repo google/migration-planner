@@ -38,7 +38,7 @@ def sanitize_csv_cell(value: Any) -> Any:
       and value
       and value[0] in _FORMULA_PREFIXES
       and value != "-"
-      and not _NUMERIC_RE.match(value)
+      and not _NUMERIC_RE.fullmatch(value)
   ):
     return "'" + value
   return value
@@ -128,6 +128,21 @@ def resolve_users_from_csv(
 
   resolved: List[Dict[str, Any]] = []
   custom_url_provided = url is not None
+  throttle_lock = threading.Lock()
+  throttled_until = 0.0
+
+  def _wait_for_shared_cooldown() -> None:
+    with throttle_lock:
+      remaining = throttled_until - time.monotonic()
+    if remaining > 0:
+      stop_event.wait(remaining)
+
+  def _record_shared_cooldown(delay: float) -> None:
+    nonlocal throttled_until
+    if delay <= 0:
+      return
+    with throttle_lock:
+      throttled_until = max(throttled_until, time.monotonic() + delay)
 
   def resolve_one(email: str):
     if stop_event.is_set():
@@ -150,6 +165,7 @@ def resolve_users_from_csv(
       for u in target_urls:
         lookup_error = None
         for attempt in range(3):
+          _wait_for_shared_cooldown()
           if stop_event.is_set():
             return None, None
           if token_data is None:
@@ -164,9 +180,10 @@ def resolve_users_from_csv(
               lookup_error = f"HTTP {r.status_code} after 3 attempts"
               if attempt < 2:
                 delay = _retry_delay(r, attempt)
+                _record_shared_cooldown(delay)
                 manager.return_token_slot(token_data)
                 token_data = None
-                time.sleep(delay)
+                stop_event.wait(delay)
               continue
             if r.status_code == 200 and r.json().get("value"):
               return r.json()["value"][0], errors
@@ -180,7 +197,7 @@ def resolve_users_from_csv(
             if attempt < 2:
               manager.return_token_slot(token_data)
               token_data = None
-              time.sleep(1 << attempt)
+              stop_event.wait(1 << attempt)
         if lookup_error:
           errors.append(f"{u} -> {lookup_error}")
     except Exception as error:
