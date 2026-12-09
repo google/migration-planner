@@ -15,6 +15,7 @@
 """CSV export formatting helpers and shared CSV-to-Graph entity resolution."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -25,13 +26,20 @@ import pandas as pd
 from util.constants import GRAPH_BASE_URL
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (10, 30)
 _MAX_ERROR_TEXT_LEN = 300
 
 
 def sanitize_csv_cell(value: Any) -> Any:
   """Prefixes string cells starting with spreadsheet formula characters."""
-  if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES:
+  if (
+      isinstance(value, str)
+      and value
+      and value[0] in _FORMULA_PREFIXES
+      and value != "-"
+      and not _NUMERIC_RE.match(value)
+  ):
     return "'" + value
   return value
 
@@ -46,7 +54,9 @@ def sanitize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
   for col in sanitized.columns:
     series = sanitized[col]
     dtype = series.dtype
-    if pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype):
+    if isinstance(dtype, pd.CategoricalDtype):
+      sanitized[col] = series.astype(object).map(sanitize_csv_cell)
+    elif pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype):
       sanitized[col] = series.map(sanitize_csv_cell)
   return sanitized
 
@@ -82,6 +92,18 @@ def _truncate_error(text: str, max_len: int = _MAX_ERROR_TEXT_LEN) -> str:
   return flat[: max_len - 3].rstrip() + "..."
 
 
+def _retry_delay(response: Any, attempt: int, max_wait: float = 30.0) -> float:
+  """Returns Retry-After seconds (clamped) if valid, else exponential backoff."""
+  headers = getattr(response, "headers", None)
+  retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
+  if isinstance(retry_after, (int, float, str)):
+    try:
+      return min(max(float(retry_after), 0.0), max_wait)
+    except (ValueError, TypeError):
+      pass
+  return float(1 << attempt)
+
+
 def resolve_users_from_csv(
     manager: Any,
     emails: List[str],
@@ -106,20 +128,13 @@ def resolve_users_from_csv(
 
   resolved: List[Dict[str, Any]] = []
   custom_url_provided = url is not None
-  if not custom_url_provided:
-    url = (
-        "{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-        " '{cln}'&$select=id,userPrincipalName"
-    )
 
   def resolve_one(email: str):
     if stop_event.is_set():
       return None, None
     errors: List[str] = []
-    token_data = manager.get_valid_token_slot(log_func)
-    t = token_data["token"]
+    token_data = None
     s = manager.get_session()
-    h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
     try:
       # Escape single quotes for OData, then percent-encode reserved characters
       # such as '#' (guest '#EXT#' UPNs) and '+' before URL interpolation.
@@ -137,11 +152,21 @@ def resolve_users_from_csv(
         for attempt in range(3):
           if stop_event.is_set():
             return None, None
+          if token_data is None:
+            token_data = manager.get_valid_token_slot(log_func)
+          h = {
+              "Authorization": f"Bearer {token_data['token']}",
+              "ConsistencyLevel": "eventual",
+          }
           try:
             r = s.get(u, headers=h, timeout=timeout)
             if r.status_code in (429, 503):
               lookup_error = f"HTTP {r.status_code} after 3 attempts"
-              time.sleep(1 << attempt)
+              if attempt < 2:
+                delay = _retry_delay(r, attempt)
+                manager.return_token_slot(token_data)
+                token_data = None
+                time.sleep(delay)
               continue
             if r.status_code == 200 and r.json().get("value"):
               return r.json()["value"][0], errors
@@ -153,13 +178,16 @@ def resolve_users_from_csv(
           except Exception as error:
             lookup_error = f"{type(error).__name__}: {error}"
             if attempt < 2:
+              manager.return_token_slot(token_data)
+              token_data = None
               time.sleep(1 << attempt)
         if lookup_error:
           errors.append(f"{u} -> {lookup_error}")
     except Exception as error:
       errors.append(f"{type(error).__name__}: {error}")
     finally:
-      manager.return_token_slot(token_data)
+      if token_data is not None:
+        manager.return_token_slot(token_data)
     return None, errors
 
   processed_count = 0

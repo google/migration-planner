@@ -66,6 +66,21 @@ class CsvFormattingTest(unittest.TestCase):
     self.assertEqual(rows[1], ["'=1+1", "-5", "1.5"])
     self.assertEqual(rows[2], ["user@example.com", "10", "-2.5"])
 
+  def test_preserves_numeric_strings_and_dash_placeholder(self):
+    samples = ["-5", "-12.5", "+42", "+1.5e-3", ".5", "-.5", "-"]
+    for sample in samples:
+      with self.subTest(sample=sample):
+        self.assertEqual(csv_utils.sanitize_csv_cell(sample), sample)
+
+  def test_safe_to_csv_normalizes_categorical_columns(self):
+    df = pd.DataFrame({
+        "Batch": pd.Categorical(["=a", "'=a", "ok"]),
+    })
+    buf = io.StringIO()
+    csv_utils.safe_to_csv(df, buf, index=False)
+    rows = list(csv.reader(io.StringIO(buf.getvalue())))
+    self.assertEqual(rows, [["Batch"], ["'=a"], ["'=a"], ["ok"]])
+
   def test_safe_csv_writer_normalizes_rows(self):
     buf = io.StringIO()
     writer = csv_utils.SafeCsvWriter(csv.writer(buf))
@@ -128,7 +143,11 @@ class ResolveUsersFromCsvTest(unittest.TestCase):
     empty = MagicMock(status_code=200)
     empty.json.return_value = {"value": []}
     fail = MagicMock(status_code=500, text="x" * 600)
-    manager, _ = self._make_manager([empty, empty, empty, fail, fail, fail])
+
+    def _get(url, **_):
+      return fail if "broken%40" in url else empty
+
+    manager, _ = self._make_manager(_get)
 
     logs = []
     res = csv_utils.resolve_users_from_csv(
@@ -144,6 +163,43 @@ class ResolveUsersFromCsvTest(unittest.TestCase):
     self.assertEqual(len(err_logs), 1)
     self.assertIn("...", err_logs[0])
     self.assertNotIn("x" * 350, err_logs[0])
+
+  def test_releases_token_slot_before_backoff_honors_retry_after_and_skips_final_sleep(self):
+    throttled = MagicMock(status_code=429, headers={"Retry-After": "7"}, text="slow down")
+    throttled_last = MagicMock(status_code=503, headers={}, text="unavailable")
+    events = []
+
+    manager = MagicMock()
+    manager.get_valid_token_slot.side_effect = (
+        lambda *_: events.append("acquire") or {"token": "tok"}
+    )
+    manager.return_token_slot.side_effect = lambda *_: events.append("release")
+    session = MagicMock()
+    session.get.side_effect = [throttled, throttled_last, throttled_last]
+    manager.get_session.return_value = session
+
+    sleeps = []
+
+    def _sleep(sec):
+      events.append(f"sleep:{sec}")
+      sleeps.append(sec)
+
+    with patch("util.csv_utils.time.sleep", side_effect=_sleep):
+      res = csv_utils.resolve_users_from_csv(
+          manager,
+          ["alice@example.com"],
+          stop_event=threading.Event(),
+          url="{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'",
+      )
+
+    self.assertEqual(res, [])
+    self.assertEqual(sleeps, [7.0, 2.0])
+    self.assertEqual(events.count("acquire"), 3)
+    self.assertEqual(events.count("release"), 3)
+    # Every sleep must occur while the token slot is released.
+    first_release_idx = events.index("release")
+    first_sleep_idx = events.index("sleep:7.0")
+    self.assertLess(first_release_idx, first_sleep_idx)
 
 
 if __name__ == "__main__":
