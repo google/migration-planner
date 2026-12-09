@@ -50,19 +50,49 @@ be taken as guarantee or SLA.
 
 """Selector app to choose between Exchange, Files and Chat migration planners."""
 
+from collections.abc import Mapping
 import os
 import subprocess
 import sys
 import customtkinter as ctk
+from util.cloud_environment import (
+    CLOUD_ENVIRONMENT_ENV_VAR,
+    CLOUD_PROFILES,
+    get_cloud_environment,
+    parse_cloud_environment,
+)
 from util.constants import *
 
+WORKLOAD_MODULES: dict[str, str] = {
+    "Exchange": "scripts.exchange_online",
+    "Chat": "scripts.chats",
+    "Files": "scripts.files",
+}
+
+
+def build_launch_env(
+    cloud_environment: str,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+  """Returns a subprocess environment carrying the chosen cloud environment."""
+  env = dict(os.environ if base_env is None else base_env)
+  env[CLOUD_ENVIRONMENT_ENV_VAR] = parse_cloud_environment(
+      cloud_environment
+  ).value
+  return env
+
+
 class SelectorApp(ctk.CTk):
-  """Main application for workload selection."""
+  """Main application for workload and cloud environment selection."""
 
   def __init__(self):
     super().__init__()
+    ctk.set_appearance_mode("Light")
+    ctk.set_default_color_theme("blue")
+
     self.title("Migration Planner Selector")
-    self.geometry("400x250")
+    self.geometry("500x450")
+    self.minsize(480, 440)
     self.configure(fg_color=COLOR_BACKGROUND)
 
     ctk.CTkLabel(
@@ -70,9 +100,9 @@ class SelectorApp(ctk.CTk):
         text="Select Workload",
         font=FONT_HEADER_LARGE,
         text_color=COLOR_TEXT_MAIN,
-    ).pack(pady=(30, 20))
+    ).pack(pady=(28, 16))
 
-    self.options = ["Exchange", "Chat", "Files"]
+    self.options = list(WORKLOAD_MODULES.keys())
     self.combobox = ctk.CTkComboBox(
         self,
         values=self.options,
@@ -82,7 +112,12 @@ class SelectorApp(ctk.CTk):
         font=FONT_BODY_BOLD,
     )
     self.combobox.set("Exchange")  # Set default
-    self.combobox.pack(pady=10)
+    self.combobox.pack(pady=(0, 18))
+
+    self.cloud_environment = ctk.StringVar(
+        value=get_cloud_environment().value
+    )
+    self._build_cloud_selector()
 
     self.btn_launch = ctk.CTkButton(
         self,
@@ -95,20 +130,68 @@ class SelectorApp(ctk.CTk):
         hover_color=COLOR_PRIMARY_HOVER,
         command=self.launch_selected,
     )
-    self.btn_launch.pack(pady=10)
+    self.btn_launch.pack(pady=(20, 24))
+
+  def _build_cloud_selector(self):
+    """Renders the Microsoft 365 cloud environment radio selector."""
+    cloud_frame = ctk.CTkFrame(self, fg_color="transparent")
+    cloud_frame.pack(fill="x", padx=36)
+
+    ctk.CTkLabel(
+        cloud_frame,
+        text="Microsoft 365 cloud environment",
+        font=FONT_BODY_BOLD,
+        text_color=COLOR_TEXT_MAIN,
+    ).pack(anchor="center")
+
+    ctk.CTkLabel(
+        cloud_frame,
+        text="Select the Microsoft cloud for your source account.",
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_TEXT_SUB,
+    ).pack(anchor="center", pady=(2, 10))
+
+    options_frame = ctk.CTkFrame(cloud_frame, fg_color="transparent")
+    options_frame.pack(anchor="center")
+
+    for cloud_env, profile in CLOUD_PROFILES.items():
+      option_row = ctk.CTkFrame(options_frame, fg_color="transparent")
+      option_row.pack(fill="x", pady=(6, 4))
+
+      ctk.CTkRadioButton(
+          option_row,
+          text=profile.label,
+          variable=self.cloud_environment,
+          value=cloud_env.value,
+          font=FONT_BODY_BOLD,
+          text_color=COLOR_TEXT_MAIN,
+          fg_color=COLOR_PRIMARY,
+          hover_color=COLOR_PRIMARY_HOVER,
+          border_color=COLOR_TEXT_SUB,
+      ).pack(anchor="w")
+
+      hint_label = ctk.CTkLabel(
+          option_row,
+          text=profile.hint,
+          font=FONT_BODY_SMALL,
+          text_color=COLOR_TEXT_SUB,
+      )
+      hint_label.pack(anchor="w", padx=(28, 0), pady=(1, 0))
+      hint_label.bind(
+          "<Button-1>",
+          lambda _event, value=cloud_env.value: self.cloud_environment.set(
+              value
+          ),
+      )
 
   def launch_selected(self):
     selection = self.combobox.get()
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    if selection == "Exchange":
-      module_name = "scripts.exchange_online"
-    elif selection == "Chat":
-      module_name = "scripts.chats"
-    elif selection == "Files":
-      module_name = "scripts.files"
-    else:
+    module_name = WORKLOAD_MODULES.get(selection)
+    if not module_name:
       return
-    subprocess.Popen([sys.executable, "-m", module_name])
+    # Hand the chosen cloud to the workload subprocess via environment variable.
+    env = build_launch_env(self.cloud_environment.get())
+    subprocess.Popen([sys.executable, "-m", module_name], env=env)
     self.destroy()
 
 
