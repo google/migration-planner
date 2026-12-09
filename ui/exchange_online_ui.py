@@ -2778,7 +2778,8 @@ class MigrationEstimatorTool(ctk.CTk):
     # TODO Remove the need to provide config when only ETA is needed
     # Helper: Calculate ETA for subset
     config = self._get_scan_configuration()
-    if ENABLE_IN_PLACE_ARCHIVE_ETA:
+    in_place_archive_estimator = None
+    if ENABLE_IN_PLACE_ARCHIVE_ETA and config.scan_in_place_archives:
       # hard_reset=False --> Re-use existing IPA estimator if available
       # use_for_eta_calc=True --> Doesn't try to initialize the token managers
       in_place_archive_estimator = self.factory.get_in_place_archive_estimator(use_delta_api=True, hard_reset=False, use_for_eta_calc=True)

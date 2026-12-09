@@ -23,6 +23,7 @@ import types
 import unittest
 from unittest import mock
 
+import pandas as pd
 from ui import exchange_online_ui
 from ui import utils as ui_utils
 from util.cloud_environment import (
@@ -301,6 +302,74 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
         f"Cloud Environment: {CLOUD_PROFILES[CloudEnvironment.GCC_HIGH].summary_text}",
         logs,
     )
+
+
+class ExchangeIpaEtaGuardTest(unittest.TestCase):
+  """Verifies In-Place Archive estimator is skipped when disabled in config."""
+
+  def _make_tool(self, scan_in_place_archives: bool):
+    tool = exchange_online_ui.MigrationEstimatorTool.__new__(
+        exchange_online_ui.MigrationEstimatorTool
+    )
+    tool.eta_min_users = _StubVar(1)
+    tool.eta_max_users = _StubVar(10)
+    tool.parallel_batches = _StubVar(1)
+    tool.eta_max_batches = _StubVar(5)
+    tool.log_msg = mock.Mock()
+    tool.format_eta = lambda hours: f"{hours:.1f}h"
+    tool._get_scan_configuration = mock.Mock(
+        return_value=mock.Mock(scan_in_place_archives=scan_in_place_archives)
+    )
+
+    factory = mock.Mock()
+    ipa_estimator = mock.Mock()
+    ipa_estimator.calculate_migration_eta.return_value = 4.0
+    shared_estimator = mock.Mock()
+    shared_estimator.calculate_migration_eta.return_value = 0.0
+    group_estimator = mock.Mock()
+    group_estimator.calculate_migration_eta.return_value = 0.0
+    factory.get_in_place_archive_estimator.return_value = ipa_estimator
+    factory.get_shared_mailbox_estimator.return_value = shared_estimator
+    factory.get_group_mailbox_estimator.return_value = group_estimator
+    tool.factory = factory
+    return tool, factory, ipa_estimator
+
+  def _make_sample_df(self):
+    return pd.DataFrame([
+        {
+            "User": "alice@contoso.us",
+            "Email Count": 100,
+            "Encrypted Email Count": 0,
+            "Contact Count": 0,
+            "Event Count": 10,
+            "In Place Archive Count": 0,
+            "Shared Mail Count": 0,
+            "Group Post Count": 0,
+            "Group Thread Count": 0,
+        }
+    ])
+
+  def test_skips_ipa_estimator_when_scan_in_place_archives_disabled(self):
+    tool, factory, ipa_estimator = self._make_tool(scan_in_place_archives=False)
+
+    _, batches, _, _ = tool.calculate_migration_batches(self._make_sample_df())
+
+    self.assertEqual(len(batches), 1)
+    factory.get_in_place_archive_estimator.assert_not_called()
+    ipa_estimator.calculate_migration_eta.assert_not_called()
+
+  def test_uses_ipa_estimator_when_scan_in_place_archives_enabled(self):
+    tool, factory, ipa_estimator = self._make_tool(scan_in_place_archives=True)
+
+    _, batches, _, _ = tool.calculate_migration_batches(self._make_sample_df())
+
+    self.assertEqual(len(batches), 1)
+    factory.get_in_place_archive_estimator.assert_called_once_with(
+        use_delta_api=True,
+        hard_reset=False,
+        use_for_eta_calc=True,
+    )
+    self.assertGreater(ipa_estimator.calculate_migration_eta.call_count, 0)
 
 
 if __name__ == "__main__":
