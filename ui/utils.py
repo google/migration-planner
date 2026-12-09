@@ -1,4 +1,118 @@
+import tkinter as tk
 from util.constants import *
+
+
+class ToolTip:
+  """Lightweight hover tooltip for Tkinter and CustomTkinter widgets."""
+
+  def __init__(self, widget, text: str, delay_ms: int = 350, wraplength: int = 340):
+    self.widget = widget
+    self.text = text
+    self.delay_ms = delay_ms
+    self.wraplength = wraplength
+    self._after_id = None
+    self._tip_window = None
+    self._bind_widget_tree(widget)
+
+  def _bind_widget_tree(self, root_widget) -> None:
+    """Binds hover/dismiss events on the widget and all descendants."""
+    stack = [root_widget]
+    visited = set()
+    while stack:
+      node = stack.pop()
+      node_id = id(node)
+      if node_id in visited:
+        continue
+      visited.add(node_id)
+
+      bind = getattr(node, "bind", None)
+      if callable(bind):
+        bind("<Enter>", self._on_enter, add="+")
+        bind("<Leave>", self._on_leave, add="+")
+        bind("<ButtonPress>", self._on_leave, add="+")
+        bind("<Destroy>", self._on_destroy, add="+")
+
+      get_children = getattr(node, "winfo_children", None)
+      if callable(get_children):
+        try:
+          stack.extend(get_children())
+        except Exception:
+          pass
+
+  def _on_enter(self, _event=None) -> None:
+    self._cancel_scheduled()
+    after = getattr(self.widget, "after", None)
+    if callable(after):
+      self._after_id = after(self.delay_ms, self._show)
+
+  def _on_leave(self, _event=None) -> None:
+    self._cancel_scheduled()
+    self._hide()
+
+  def _on_destroy(self, _event=None) -> None:
+    self._cancel_scheduled()
+    self._hide()
+
+  def _cancel_scheduled(self) -> None:
+    if self._after_id is not None:
+      after_cancel = getattr(self.widget, "after_cancel", None)
+      if callable(after_cancel):
+        try:
+          after_cancel(self._after_id)
+        except Exception:
+          pass
+      self._after_id = None
+
+  def _show(self) -> None:
+    self._after_id = None
+    if self._tip_window is not None:
+      return
+    try:
+      if not self.widget.winfo_exists():
+        return
+      x = self.widget.winfo_rootx() + 16
+      y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+    except Exception:
+      return
+
+    tip = tk.Toplevel(self.widget)
+    tip.wm_overrideredirect(True)
+    try:
+      tip.wm_attributes("-topmost", True)
+    except Exception:
+      pass
+    tip.wm_geometry(f"+{x}+{y}")
+
+    frame = tk.Frame(
+        tip,
+        background=COLOR_SURFACE,
+        highlightbackground=COLOR_OUTLINE,
+        highlightthickness=1,
+        bd=0,
+    )
+    frame.pack()
+    label = tk.Label(
+        frame,
+        text=self.text,
+        justify="left",
+        wraplength=self.wraplength,
+        background=COLOR_SURFACE,
+        foreground=COLOR_TEXT_MAIN,
+        font=FONT_BODY_SMALL,
+        padx=10,
+        pady=6,
+    )
+    label.pack()
+    self._tip_window = tip
+
+  def _hide(self) -> None:
+    tip = self._tip_window
+    self._tip_window = None
+    if tip is not None:
+      try:
+        tip.destroy()
+      except Exception:
+        pass
 
 def build_configuration_view(self, ctk):
   """Builds the Configuration View."""

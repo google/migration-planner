@@ -19,6 +19,8 @@ import json
 
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
+MAX_PROBE_BYTES = 10240  # Hard 10 KB cap for in-memory RMS/MIP header inspection
+PROBE_CHUNK_SIZE = 4096
 
 class FolderNode:
     __slots__ = (
@@ -62,6 +64,8 @@ class FileEstimator(Estimator):
         self.tree_executor = ThreadPoolExecutor(max_workers=self.config.concurrency)
         self.progress_update_callback = progress_update_callback
         self.condition = threading.Condition()
+        self.encryption_metrics_lock = threading.Lock()
+        self._range_ignored_logged = False
 
     def get_resource_type(self) -> str:
         return "FILES"
@@ -1384,6 +1388,19 @@ class FileEstimator(Estimator):
             self._log_and_fail("Error in _get_drives", e, failures)
             return 0, 0
 
+    def _log_range_ignored_once(self) -> None:
+        """Logs a single non-PII warning per scan if a 200 OK response exceeded MAX_PROBE_BYTES."""
+        with self.encryption_metrics_lock:
+            if getattr(self, "_range_ignored_logged", False):
+                return
+            self._range_ignored_logged = True
+        if self.logger:
+            self.logger(
+                "Warning: Server returned HTTP 200 (ignoring Range header) for a file larger "
+                f"than {MAX_PROBE_BYTES} bytes during encrypted-file scanning; "
+                f"response stream was truncated at {MAX_PROBE_BYTES} bytes."
+            )
+
     def _check_file_encryption(
         self,
         drive_id: str,
@@ -1405,28 +1422,56 @@ class FileEstimator(Estimator):
             session = self.url_invoker.token_manager.get_session()
             headers = {
                 "Authorization": f"Bearer {token}",
-                "Range": "bytes=0-10239" # 10 KB
+                "Range": f"bytes=0-{MAX_PROBE_BYTES - 1}",  # 10 KB
             }
             
             try:
-                r = session.get(url, headers=headers, timeout=60)
-                if r.status_code in [200, 206]: # 206 Partial Content
-                    content = r.content
-                    status = file_encryption_detector.detect_encryption(content)
-                    if file_encryption_detector.is_encrypted(status):
-                        with self.encryption_metrics_lock:
-                            self.drive_id_to_encrypted_file_count[drive_id] = self.drive_id_to_encrypted_file_count.get(drive_id, 0) + 1
-                            self.drive_id_to_encrypted_file_size[drive_id] = self.drive_id_to_encrypted_file_size.get(drive_id, 0) + file_size
-                        
-                        drive_discovery_progress_metrics.increment("encryptedFileCount")
-                else:
-                    # Log error if needed
-                    pass
+                with session.get(url, headers=headers, timeout=60, stream=True) as r:
+                    if r.status_code in (200, 206):  # 206 Partial Content
+                        buf = bytearray()
+                        truncated = False
+                        for chunk in r.iter_content(chunk_size=PROBE_CHUNK_SIZE):
+                            if self.is_hard_stop_requested():
+                                return
+                            if not chunk:
+                                continue
+                            remaining = MAX_PROBE_BYTES - len(buf)
+                            if len(chunk) > remaining:
+                                buf.extend(chunk[:remaining])
+                                truncated = True
+                                break
+                            buf.extend(chunk)
+                            if len(buf) >= MAX_PROBE_BYTES:
+                                resp_headers = getattr(r, "headers", None)
+                                content_length = resp_headers.get("Content-Length") if resp_headers else None
+                                try:
+                                    server_len = int(content_length) if content_length is not None else 0
+                                except (ValueError, TypeError):
+                                    server_len = 0
+                                if r.status_code == 200 and (file_size > MAX_PROBE_BYTES or server_len > MAX_PROBE_BYTES):
+                                    truncated = True
+                                break
+
+                        if truncated and r.status_code == 200:
+                            self._log_range_ignored_once()
+
+                        content = bytes(buf)
+                        status = file_encryption_detector.detect_encryption(content)
+                        del content, buf
+                        if file_encryption_detector.is_encrypted(status):
+                            with self.encryption_metrics_lock:
+                                self.drive_id_to_encrypted_file_count[drive_id] = self.drive_id_to_encrypted_file_count.get(drive_id, 0) + 1
+                                self.drive_id_to_encrypted_file_size[drive_id] = self.drive_id_to_encrypted_file_size.get(drive_id, 0) + file_size
+                            
+                            drive_discovery_progress_metrics.increment("encryptedFileCount")
+                    else:
+                        # Log error if needed
+                        pass
             finally:
                 self.url_invoker.token_manager.return_token_slot(token_data)
 
             self.processed_encryption_count.increment()
-            if self.processed_encryption_count.get_value() % 10 == 0:
+            if self.processed_encryption_count.get_value() % 10 == 0 and self.progress_update_callback:
                 self.progress_update_callback(
                     "drive_discovery",
                     count=completed_drives.get_value(),
@@ -1567,6 +1612,7 @@ class FileEstimator(Estimator):
             self.drive_id_to_encrypted_file_count = {}
         self.version_size_lock = threading.Lock()
         self.encryption_metrics_lock = threading.Lock()
+        self._range_ignored_logged = False
         self.tree_lock = threading.Lock()
         self.versions_executor = None
         self.encryption_executor = None
