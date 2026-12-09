@@ -66,7 +66,7 @@ class ChatScannerService:
         time.sleep(wait_time)
       members_response = self.client.get_with_retry(
           session,
-          f"{GRAPH_BASE_URL}/chats/{chat_id}/members",
+          f"{GRAPH_BASE_URL}/chats/{chat_id}/members?$select=id",
           {"Authorization": f"Bearer {token_data['token']}"},
           auth,
           token_data,
