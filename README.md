@@ -4,6 +4,11 @@
 
 ## What's new
 
+- **Microsoft 365 GCC High Support**:
+  - **Cloud Selector**: The startup window now asks which Microsoft 365 cloud your tenant is in: **Microsoft 365 Commercial / GCC Moderate** (default) or **Microsoft 365 GCC High**. All three planners then sign in and call Microsoft Graph and SharePoint on that cloud's endpoints.
+  - **Selected Cloud Shown in Every Planner**: Each planner shows the selected cloud in a read-only **Cloud** row above the credentials and records it in the scan log.
+  - **GCC High Limitations**: Contacts, In-Place Archives and Group Mailboxes aren't available for GCC High, so the Exchange Online Planner turns them off. See [Microsoft 365 Cloud Environments (GCC High)](#microsoft-365-cloud-environments-gcc-high).
+
 - **Files Shallow Scan (Default Mode for OneDrive & SharePoint)**:
   - **Fast Tenant-Scale Assessment**: **Shallow Scan** is now enabled by default in the Files Planner, rapidly collecting folder counts, file counts, Document Library counts, and active corpus sizes across OneDrive and SharePoint without traversing full folder trees.
   - **Guided Certificate Setup**: On first run, the tool automatically generates a local security certificate at `certificate/<tenant_id>_<client_id>/certificate.pem` and displays a **Certificate Upload** dialog with a one-click **Copy Path** button and step-by-step upload instructions for Microsoft Entra ID.
@@ -25,6 +30,7 @@
 
 *   This tool only provides migration time estimates for the new Data Migration Service with specific enhancements for large scale migrations. It does not cover Google Workspace Migrate, or any other data migration tool.
 *   Microsoft Exchange Online, Microsoft OneDrive / SharePoint and Microsoft Teams / Private Chat scan and migration planning is supported.
+*   **Supported Microsoft 365 clouds**: Commercial, GCC Moderate (which uses the commercial endpoints) and GCC High. Other clouds, such as DoD, aren't supported. In GCC High, Contacts, In-Place Archives and Group Mailboxes aren't available.
 *   **Shared & Private Channels Coverage**:
     - **Private Channels**: Standard/private channels are fully scanned and included if their parent Team is resolved or specified.
     - **Shared Channels**: Shared channels hosted within a user's member Team are included. Shared channels hosted in teams the user is *not* a member of are not discovered by the `/users/{id}/joinedTeams` API and thus are not scanned, unless their host Team is explicitly included in the scan scope.
@@ -42,6 +48,7 @@
     - [macOS](#macos)
     - [Linux (Ubuntu/Debian)](#linux-ubuntudebian)
   - [3. Setting up a Virtual Environment (Optional / Corp Policy)](#3-setting-up-a-virtual-environment-optional--corp-policy)
+- [Microsoft 365 Cloud Environments (GCC High)](#microsoft-365-cloud-environments-gcc-high)
 - [Setting up Microsoft Azure](#setting-up-microsoft-azure)
   - [1. Register the App](#1-register-the-app)
   - [2. Grant Permissions](#2-grant-permissions)
@@ -66,7 +73,7 @@
 
 ## Introduction
 
-The Migration Planner is a desktop application designed to help deployment partners and IT administrators assess a Microsoft 365 tenant before migration. It provides full support for scanning and projecting migration timelines across **Microsoft Exchange Online** (Emails, Contacts, Calendars, In-Place Archives, Shared & Group Mailboxes), **Files in OneDrive / SharePoint** (with both **Shallow Scan** and **Deep Scan** modes), and **Microsoft Teams & Chat** (Teams, Channels, and Private Chats). Through its process-decoupled architecture, administrators can independently assess each workload to collect volume metrics and generate optimized Migration Batch Plans with estimated completion times (ETAs).
+The Migration Planner is a desktop application designed to help deployment partners and IT administrators assess a Microsoft 365 tenant before migration. It provides full support for scanning and projecting migration timelines across **Microsoft Exchange Online** (Emails, Contacts, Calendars, In-Place Archives, Shared & Group Mailboxes), **Files in OneDrive / SharePoint** (with both **Shallow Scan** and **Deep Scan** modes), and **Microsoft Teams & Chat** (Teams, Channels, and Private Chats). Through its process-decoupled architecture, administrators can independently assess each workload to collect volume metrics and generate optimized Migration Batch Plans with estimated completion times (ETAs). The tool works with tenants in Microsoft 365 Commercial, GCC Moderate and GCC High.
 
 ---
 
@@ -142,12 +149,45 @@ If your organization restricts installing packages globally, use a virtual envir
 
 ---
 
+## Microsoft 365 Cloud Environments (GCC High)
+
+Microsoft runs Microsoft 365 GCC High as a separate cloud with its own sign-in, Microsoft Graph, SharePoint and Azure portal addresses. Select the cloud your tenant is in on the startup window before launching a planner.
+
+| Cloud option in the startup window | Use it for | Sign-in | Microsoft Graph | SharePoint / OneDrive | Azure portal |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Microsoft 365 Commercial / GCC Moderate** (default) | Commercial and GCC Moderate tenants | `login.microsoftonline.com` | `graph.microsoft.com` | `*.sharepoint.com`, `*-my.sharepoint.com` | [portal.azure.com](https://portal.azure.com/) |
+| **Microsoft 365 GCC High** | GCC High tenants | `login.microsoftonline.us` | `graph.microsoft.us` | `*.sharepoint.us`, `*-my.sharepoint.us` | [portal.azure.us](https://portal.azure.us/) |
+
+### Selecting the Cloud
+1.  Start the tool (see [Running the Tool & Process Decoupling](#running-the-tool--process-decoupling)).
+2.  Under **Microsoft 365 cloud environment**, select your tenant's cloud.
+3.  Select a workload and click **Launch**.
+
+The planner window shows the selected cloud in a read-only **Cloud** row above the Tenant ID field, and the scan log records it as `Cloud Environment: ...`. To switch clouds, click **`← Back to Selector`**, select the other cloud and launch the planner again. The selector keeps your last choice.
+
+The selector passes the choice to the planner through the `MIGRATION_PLANNER_CLOUD_ENVIRONMENT` environment variable (`commercial` or `gcc_high`). If the variable is missing or has any other value, the planner uses Commercial.
+
+### App Registration for GCC High
+GCC High tenants register apps in the Azure Government portal. Follow [Setting up Microsoft Azure](#setting-up-microsoft-azure) with these differences:
+*   Use [portal.azure.us](https://portal.azure.us/) instead of portal.azure.com, both for the app registration and for the Files Shallow Scan certificate upload. The **Certificate Upload** dialog names the right portal for the selected cloud.
+*   The Exchange Online Planner doesn't need `Contacts.Read` or `MailboxFolder.Read.All` in GCC High, because Contacts and In-Place Archives are turned off. It doesn't need `Group.Read.All` either; only the Teams & Chat Planner does.
+*   All other permissions, including **SharePoint > Application permissions > `Sites.Read.All`** for Shallow Scan, are the same as for Commercial.
+
+### What's Different in GCC High
+| Planner | Difference |
+| :--- | :--- |
+| **Exchange Online** | **Contacts**, **In-Place Archives** and **Group Mailboxes** are unchecked and can't be selected, with the note *"In-Place Archives, Contacts, and Group Mailboxes aren't available for GCC High."* They're also left out of the scan, the reports and the ETA calculation. Emails, Encrypted Emails, Calendars and Shared Mails are scanned as usual. |
+| **Files (OneDrive & SharePoint)** | No functional differences. Shallow Scan and Deep Scan use the GCC High endpoints listed above. |
+| **Teams & Chat** | No functional differences. In GCC High, the two Teams activity reports (`getTeamsUserActivityUserDetail` and `getTeamsTeamActivityDetail`) are only available on the Microsoft Graph `beta` endpoint, so the tool calls `beta` for them there. |
+
+---
+
 ## Setting up Microsoft Azure
 
 To scan your tenant, you need to register an app in the Microsoft Entra ID (formerly Azure AD) portal.
 
 ### 1. Register the App
-1.  Go to [portal.azure.com](https://portal.azure.com/).
+1.  Go to [portal.azure.com](https://portal.azure.com/). For GCC High tenants, use [portal.azure.us](https://portal.azure.us/) instead (see [App Registration for GCC High](#app-registration-for-gcc-high)).
 2.  Navigate to **Microsoft Entra ID > App registrations > New registration**.
 3.  Name the app (e.g., "Migration Planner Tool").
 4.  Select **"Accounts in this organizational directory only"** (Single Tenant).
@@ -166,6 +206,7 @@ In your new app, go to **API permissions > Add a permission > Microsoft Graph > 
 *   `Calendars.Read` (To count calendar events)
 *   `MailboxFolder.Read.All` (To count emails in in-place archives)
 *   `MailboxSettings.Read` (To distinguish user and shared mailboxes)
+*   *GCC High*: `Contacts.Read` and `MailboxFolder.Read.All` aren't needed, because Contacts and In-Place Archives are turned off there.
 
 #### Chat & Teams Planner Specific Permissions
 *   `Reports.Read.All` (To fetch automated M365 activity reports for heuristics estimation)
@@ -197,7 +238,7 @@ You will need three values from your App Registration:
     *   Copy the **"Value"** immediately (you won't see it again).
 4.  **Certificate Upload (For Files Shallow Scan)**:
     *   You do **not** need to manually create a certificate ahead of time. When you click **"Get Migration Estimates"** in the Files Planner with **Shallow Scan** enabled, the tool automatically generates `certificate.pem` (and `passkey.pfx`) inside the `certificate/<tenant_id>_<client_id>/` folder in the project root directory and pops up a **Certificate Upload** dialog.
-    *   Click **Copy Path** in the dialog, navigate to your App Registration in the Azure Portal under **Certificates & secrets > Certificates > Upload certificate**, upload the generated `certificate.pem` file, and click **Continue** in the app.
+    *   Click **Copy Path** in the dialog, navigate to your App Registration in the Azure Portal ([portal.azure.us](https://portal.azure.us/) for GCC High) under **Certificates & secrets > Certificates > Upload certificate**, upload the generated `certificate.pem` file, and click **Continue** in the app.
 
 ---
 
@@ -215,7 +256,7 @@ You will need three values from your App Registration:
     *(Ensure you are in your virtual environment if you created one).*
 
 ### Startup Selector & Process Decoupling Mechanics
-The startup window (`migration_planner.py`) opens a workload selector that allows you to choose between **Exchange Online**, **Files (OneDrive & SharePoint)**, or **Microsoft Teams & Chat** estimations.
+The startup window (`migration_planner.py`) opens a workload selector that allows you to choose between **Exchange Online**, **Files (OneDrive & SharePoint)**, or **Microsoft Teams & Chat** estimations. It also asks for your **Microsoft 365 cloud environment** (**Microsoft 365 Commercial / GCC Moderate** or **Microsoft 365 GCC High**); see [Microsoft 365 Cloud Environments (GCC High)](#microsoft-365-cloud-environments-gcc-high).
 Selecting a workload launches that planner in an isolated OS subprocess to prevent runtime contention, memory overhead, or GIL clashes during highly concurrent scans. Every planner window features a top navigation bar with a **`← Back to Selector`** button that cleanly closes the active workload and returns you to the main selector screen.
 
 ---
@@ -248,7 +289,7 @@ The **Concurrency** value (under **"Show Advanced Settings"**) controls how many
         *   **Credential Requirements**: Because a Delta Scan requires communicating with Microsoft Graph to fetch the missing data, **you must provide valid App ID credentials**. If you upload a CSV with missing columns and do not provide credentials, the tool will return an error: `Missing Credentials for Delta Scan (CSV missing some columns).`
 #### 2. Advanced Settings (Exchange)
 Click **"Show Advanced Settings"** to tune the performance:
-*   **Sources**: Check/Uncheck Emails, Contacts, Calendars, In-Place Archives and Group Mails to define what you want to scan.
+*   **Sources**: Check/Uncheck Emails, Contacts, Calendars, In-Place Archives and Group Mails to define what you want to scan. In GCC High, Contacts, In-Place Archives and Group Mailboxes are turned off (see [What's Different in GCC High](#whats-different-in-gcc-high)).
 *   **Concurrency**: Controls how many parallel threads the tool runs.
     *   **Recommendation**: For a standard machine (8 Core, 16GB+ RAM), set this to **30**. Setting it too high may cause more frequent throttling errors from Microsoft and consume more resources from your system. See [Recommended Concurrency Settings](#recommended-concurrency-settings).
 *   **Max Batches**: Defines the upper cap for the number of batches to be generated by the migration plan. In case of very large corpuses, it might not be possible to adhere to this number.
@@ -294,7 +335,7 @@ Click **"Show Advanced Settings"** to configure your scan mode:
 Click **"Get Migration Estimates"** and accept the estimation disclaimer:
 *   **First-Time Certificate Upload (Shallow Scan)**:
     *   If no local certificate exists in `certificate/<tenant_id>_<client_id>/`, a **Certificate Upload** window will appear showing the full path to the newly generated `certificate/<tenant_id>_<client_id>/certificate.pem` file.
-    *   Click **Copy Path**, upload that `certificate.pem` file to your App Registration in Microsoft Entra ID (**Certificates & secrets > Certificates > Upload certificate**), ensure **SharePoint > Application permissions > `Sites.Read.All`** has Admin Consent, and click **Continue**.
+    *   Click **Copy Path**, upload that `certificate.pem` file to your App Registration in Microsoft Entra ID (**Certificates & secrets > Certificates > Upload certificate**; use [portal.azure.us](https://portal.azure.us/) for GCC High), ensure **SharePoint > Application permissions > `Sites.Read.All`** has Admin Consent, and click **Continue**.
     *   On subsequent runs with the same Client ID and Client Secret, the existing certificate (`certificate/<tenant_id>_<client_id>/passkey.pfx`) is unlocked automatically without prompting.
     *   If you changed the Client Secret for your App Registration, a **Certificate Decryption Error** dialog lets you either **Retry with existing secret** or **Generate new certificate**.
 
