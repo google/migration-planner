@@ -1085,8 +1085,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
+    self._clear_log_footer_controls()
 
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
@@ -1098,20 +1097,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-    self.btn_export_logs = ctk.CTkButton(
-        self.footer,
-        text="Export logs",
-        command=self.export_logs,
-        fg_color=COLOR_TONAL_BG,
-        text_color=COLOR_TONAL_TEXT,
-        hover_color=COLOR_TONAL_HOVER,
-        border_width=0,
-        font=FONT_BODY_BOLD,
-        width=120,
-        height=40,
-        corner_radius=20,
-    )
-    self.btn_export_logs.pack(side="right", pady=15)
+    self._mount_export_log_controls()
 
   def stop_scan_logic(self):
     self.btn_action_primary.configure(state="disabled", text="Stopping scan...")
@@ -1635,8 +1621,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -1648,20 +1633,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
