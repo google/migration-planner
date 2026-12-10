@@ -9,11 +9,11 @@
 
 - **Files Shallow Scan (Default Mode for OneDrive & SharePoint)**:
   - **Fast Tenant-Scale Assessment**: **Shallow Scan** is now enabled by default in the Files Planner, rapidly collecting folder counts, file counts, Document Library counts, and active corpus sizes across OneDrive and SharePoint without traversing full folder trees.
-  - **Guided Certificate Setup**: On first run, the tool automatically generates a local security certificate at `certificate/<tenant_id>_<client_id>/certificate.pem` and displays a **Certificate Upload** dialog with a one-click **Copy Path** button and step-by-step upload instructions for Microsoft Entra ID.
+  - **Guided Certificate Setup**: On first run, the tool generates a certificate for SharePoint app-only access in an owner-only folder in your user profile (for example `%LOCALAPPDATA%\MigrationPlanner\certificates\` on Windows) and displays a **Certificate Upload** dialog with **Copy Path** and **Copy Thumbprint** buttons and step-by-step upload instructions for Microsoft Entra ID. Certificates use RSA-3072 keys, are valid for 90 days, and the tool offers renewal before they expire. The certificate passphrase is kept in the OS credential store.
   - **Automated Deep Scan Recommendations**: Sites containing an entity (Site, Subsite, or Document Library) exceeding **500k items** (Large Resources) are included in batch planning and ETA calculations like any other site, and are additionally exported to `suggested_batches/DeepScanRecommended.csv` for targeted Deep Scans. A warning reminds you that entities with >500k items must be split into smaller entities before migration.
   - **Failed Document Library Tracking**: Surfaces a **Failed Document Library Count** card on the results dashboard and a `Failed DL Count` column in exported CSV reports if any Document Library fails to scan.
   - **Site Report CSV Upload for Instant ETA Recalculation**: Upload a previously generated `site_report_<timestamp>.csv` (from either Shallow Scan or Deep Scan, covering both OneDrive and SharePoint sites) via **Upload CSV** to recalculate migration batches and ETAs without re-scanning. If app credentials are provided, the tenant's license count is fetched so ETAs use the correct license tier; otherwise the lowest tier is assumed and a warning is shown.
-  - **Note**: Dependencies (including `cryptography`) are hash-pinned in `requirements.lock`. Reinstall inside a fresh virtual environment with `pip install --require-hashes -r requirements.lock` if you see missing-module errors.
+  - **Note**: Dependencies (including `cryptography` and `keyring`) are hash-pinned in `requirements.lock`. After updating, reinstall inside a fresh virtual environment with `pip install --require-hashes -r requirements.lock`; the startup dependency check stops the tool until the installed packages match the lockfile.
 
 ## DISCLAIMER
 
@@ -244,13 +244,20 @@ You will need three values from your App Registration:
     *   Add a description, choose a short expiration window matching your assessment duration, and click **Add**.
     *   Copy the **"Value"** immediately (you won't see it again).
 4.  **Certificate Upload (For Files Shallow Scan)**:
-    *   You do **not** need to manually create a certificate ahead of time. When you click **"Get Migration Estimates"** in the Files Planner with **Shallow Scan** enabled, the tool automatically generates `certificate.pem` (and `passkey.pfx`) inside the `certificate/<tenant_id>_<client_id>/` folder in the project root directory and pops up a **Certificate Upload** dialog.
-    *   Click **Copy Path** in the dialog, navigate to your App Registration in the Azure Portal under **Certificates & secrets > Certificates > Upload certificate**, upload the generated `certificate.pem` file, and click **Continue** in the app.
+    *   You do **not** need to manually create a certificate ahead of time. When you click **"Get Migration Estimates"** in the Files Planner with **Shallow Scan** enabled, the tool generates `certificate.pem` (public certificate) and `certificate.pfx` (encrypted private key) in an owner-only folder in your user profile and pops up a **Certificate Upload** dialog. The folder is:
+        *   Windows: `%LOCALAPPDATA%\MigrationPlanner\certificates\<tenant_id>_<client_id>\`
+        *   macOS: `~/Library/Application Support/MigrationPlanner/certificates/<tenant_id>_<client_id>/`
+        *   Linux: `$XDG_DATA_HOME/MigrationPlanner/certificates/<tenant_id>_<client_id>/` (default `~/.local/share/...`)
+        *   When the Tenant ID is entered as a domain, the folder name starts with a hash of the domain instead of the tenant GUID.
+    *   Click **Copy Path**, navigate to your App Registration in the Azure Portal under **Certificates & secrets > Certificates > Upload certificate**, and upload the generated `certificate.pem` file (paste the copied path into the file name box of the file picker; on macOS press ⌘⇧G first). Check that the thumbprint shown in the portal matches the one in the dialog, then click **I have uploaded the Certificate** in the app.
+    *   The certificate passphrase is random and stored in the OS credential store (Windows Credential Manager, macOS Keychain, or a Linux Secret Service provider such as GNOME Keyring or KWallet). The Client Secret is kept in memory only and is never saved.
+    *   On systems without a credential store (for example headless Linux or WSL), you choose a passphrase that protects the certificate on this device, or keep the certificate in memory for the current session only (a new certificate is then uploaded next time).
+    *   Certificates are valid for **90 days**. To use a shorter lifetime, set `MIGRATION_PLANNER_CERT_VALIDITY_DAYS` to a value between 30 and 90.
 
 ### 4. Post-Scan Teardown Checklist
 Once your migration assessment is complete:
 1.  **Revoke admin consent** for the application permissions in Microsoft Entra ID.
-2.  **Delete all client secrets and uploaded certificates** from the App Registration (and delete any local `certificate/` files from the workstation).
+2.  **Delete all client secrets and uploaded certificates** from the App Registration. The results screen and the run log list the thumbprint of each certificate used by the scan. Click **Remove certificate from this device** on the results screen to delete the local certificate files and the saved passphrase.
 3.  **Delete temporary App Registrations** created specifically for the assessment.
 
 ---
@@ -348,10 +355,12 @@ Click **"Show Advanced Settings"** to configure your scan mode:
 #### 3. Starting the Scan & Certificate Prompt (Shallow Scan)
 Click **"Get Migration Estimates"** and accept the estimation disclaimer:
 *   **First-Time Certificate Upload (Shallow Scan)**:
-    *   If no local certificate exists in `certificate/<tenant_id>_<client_id>/`, a **Certificate Upload** window will appear showing the full path to the newly generated `certificate/<tenant_id>_<client_id>/certificate.pem` file.
-    *   Click **Copy Path**, upload that `certificate.pem` file to your App Registration in Microsoft Entra ID (**Certificates & secrets > Certificates > Upload certificate**), ensure **SharePoint > Application permissions > `Sites.Read.All`** has Admin Consent, and click **Continue**.
-    *   On subsequent runs with the same Client ID and Client Secret, the existing certificate (`certificate/<tenant_id>_<client_id>/passkey.pfx`) is unlocked automatically without prompting.
-    *   If you changed the Client Secret for your App Registration, a **Certificate Decryption Error** dialog lets you either **Retry with existing secret** or **Generate new certificate**.
+    *   If no certificate is saved for the app, a **Certificate Upload** window shows the full path to the newly generated `certificate.pem` file and its thumbprint.
+    *   Click **Copy Path**, upload that `certificate.pem` file to your App Registration in Microsoft Entra ID (**Certificates & secrets > Certificates > Upload certificate**), ensure **SharePoint > Application permissions > `Sites.Read.All`** has Admin Consent, and click **I have uploaded the Certificate**.
+    *   On subsequent runs, the saved certificate is unlocked automatically from the OS credential store. Changing the Client Secret does not affect the certificate.
+    *   Within 14 days of expiry, the tool offers to generate a replacement (or keep the current certificate for that scan); an expired certificate is replaced. The upload dialog lists the previous thumbprint so you can delete it from the App Registration.
+    *   If the saved certificate can't be unlocked on this device (for example after its credential store entry was removed), a **Certificate Unavailable** dialog offers to generate a new certificate.
+    *   Certificates created by earlier versions in the project's `certificate/<tenant_id>_<client_id>/` folder are replaced on the first run: the upload dialog shows the old thumbprint to delete from Entra ID, and the old folder is removed after the certificate check succeeds.
 
 #### 4. The Scan Page
 Once started, the progress screen tracks three phases:
