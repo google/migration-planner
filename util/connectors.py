@@ -22,6 +22,34 @@ BACKOFF = 2
 SHOW_LOAD_MULTIPLIER = False
 USE_MSFT_BACKOFF = True
 
+
+class _BatchItemResponse:
+    """Adapter allowing redactor.format_http_error() on Graph $batch sub-responses."""
+
+    def __init__(self, body: Any) -> None:
+        self._body = body
+        if isinstance(body, (dict, list)):
+            self.text = json.dumps(body)
+        elif body is None:
+            self.text = ""
+        else:
+            self.text = str(body)
+
+    def json(self) -> Any:
+        if isinstance(self._body, (dict, list)):
+            return self._body
+        raise ValueError("Non-JSON batch item body")
+
+
+def _format_batch_item_error(
+    req_id: Any, status: Any, body: Any
+) -> str:
+    """Formats a bounded, structured summary for a $batch sub-response."""
+    summary = redactor.format_http_error(_BatchItemResponse(body))
+    if summary:
+        return f"id={req_id} status={status} {summary}"
+    return f"id={req_id} status={status}"
+
 class UrlInvoker():
     def __init__(self, token_manager: TokenManager, batch_retry_count: int, batch_backoff: int, initial_delay: int, jitter: float):
         self.token_manager = token_manager
@@ -169,11 +197,15 @@ class UrlInvoker():
                     for response_item in batch_responses:
                         req_id = response_item.get("id")
                         status = response_item.get("status")
+                        body = response_item.get("body")
                         
-                        if "body" not in response_item or not response_item["body"]:
+                        if not body:
                             logger(f"WARNING: Response item {req_id} in {context} has missing or empty body! Status: {status}")
                         if status == 429:
-                            logger(f"Received Throttling error for {batch_url} | Response: {response_item}")
+                            logger(
+                                f"Received Throttling error for {batch_url} | "
+                                f"{_format_batch_item_error(req_id, status, body)}"
+                            )
                             headers_429 = response_item.get("headers", {})
                             try:
                                 wait_sec = int(float(headers_429.get("Retry-After", 0)))
@@ -194,10 +226,13 @@ class UrlInvoker():
                             if req_id in current_batch_map:
                                 next_retry_requests.append(current_batch_map[req_id])
                                 retry_after_delay = max(retry_after_delay, 2)
-                        elif "error" in response_item["body"]:
+                        elif isinstance(body, dict) and "error" in body:
                             # Failsafe for uncaught errors; pass through so callers record accurate failure status/message.
                             successful_responses[req_id] = response_item
-                            logger(f"Error encountered in batch response in {context}: {response_item['body']['error']}")
+                            logger(
+                                f"Error encountered in batch response in {context}: "
+                                f"{_format_batch_item_error(req_id, status, body)}"
+                            )
                         else:
                             successful_responses[req_id] = response_item
 
@@ -294,9 +329,12 @@ class UrlInvoker():
                     )
                     break
             except Exception as e:
+                err_summary = redactor.truncate(
+                    redactor.sanitize_secrets(f"{type(e).__name__}: {e}")
+                )
                 logger(
                     "Network Exception in batch (Attempt"
-                    f" {current_try}/{max_retries}): {e}"
+                    f" {current_try}/{max_retries}): {err_summary}"
                 )
                 if current_try < max_retries:
                     if stop_event and stop_event.is_set():
