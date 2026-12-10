@@ -16,6 +16,7 @@ TOKEN_URL_TEMPLATE = "https://login.microsoftonline.com/{0}/oauth2/v2.0/token"
 GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 MAX_RETRIES = 30
+MAX_AUTH_RETRIES = 3
 BACKOFF = 2
 SHOW_LOAD_MULTIPLIER = False
 USE_MSFT_BACKOFF = True
@@ -115,6 +116,7 @@ class UrlInvoker():
         pending_requests = requests_payload
         max_retries = token_manager.retries
         current_try = 0
+        auth_retries = 0
 
         while pending_requests and current_try < max_retries:
             if stop_event and stop_event.is_set():
@@ -144,6 +146,7 @@ class UrlInvoker():
             try:
                 resp = session.post(batch_url, headers=headers, json=payload, timeout=180)
                 if resp.status_code == 200:
+                    auth_retries = 0
                     try:
                         batch_responses = resp.json().get("responses", [])
                     except ValueError:
@@ -256,18 +259,27 @@ class UrlInvoker():
                     # Handle outer batch 401 (entire batch rejected due to token expiry)
                     if stop_event and stop_event.is_set():
                         break
+                    auth_retries += 1
+                    if auth_retries > MAX_AUTH_RETRIES:
+                        logger(
+                            f"Batch 401 Unauthorized persisted after {MAX_AUTH_RETRIES} "
+                            f"token refresh attempts in {context}. Aborting batch."
+                        )
+                        break
                     logger(
-                        f"Batch 401 Unauthorized in {context}. Token expired. Refreshing"
-                        " inline..."
+                        f"Batch 401 Unauthorized in {context}. Refreshing token inline "
+                        f"({auth_retries}/{MAX_AUTH_RETRIES})..."
                     )
                     if token_manager.refresh_token_data(token_data):
                         logger("Successfully refreshed token after 401.")
-                    else:
-                        logger("Failed to refresh token after 401. Will retry anyway.")
-
-                    # Decrement try counter so the expired token doesn't punish the retry limits
-                    current_try -= 1
-                    continue
+                        # Do not penalize normal retry budget for a successful refresh.
+                        current_try -= 1
+                        continue
+                    logger(
+                        f"Failed to refresh token after 401 in {context}. "
+                        "Credentials or consent may have been revoked; aborting batch."
+                    )
+                    break
                 else:
                     logger(f"Batch failed with {resp.status_code}: {resp.text}")
                     break

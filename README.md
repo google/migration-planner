@@ -153,36 +153,44 @@ To scan your tenant, you need to register an app in the Microsoft Entra ID (form
 4.  Select **"Accounts in this organizational directory only"** (Single Tenant).
 5.  Click **Register**.
 
-### 2. Grant Permissions
-In your new app, go to **API permissions > Add a permission > Microsoft Graph > Application permissions** (NOT Delegated), and assign permissions based on the workloads you plan to scan:
+### 2. Grant Permissions (Dedicated App Registration per Workload / Mode)
+Because Microsoft Entra ID `client_credentials` tokens (`/.default`) carry **every** application permission consented on an App Registration, create a **separate App Registration for each workload (and scan mode)** rather than reusing one app across Exchange, Teams, and Files.
 
-#### Shared Permissions (Required for All Workloads)
-*   `User.Read.All` (To list users and enumerate rosters)
-*   `Group.Read.All` (To get M365 group and team structures)
+In your new app, go to **API permissions > Add a permission > Microsoft Graph > Application permissions** (NOT Delegated), and assign only the permissions required for that workload:
 
-#### Exchange Planner Specific Permissions
-*   `Mail.Read` (To count emails)
-*   `Contacts.Read` (To count contacts)
-*   `Calendars.Read` (To count calendar events)
-*   `MailboxFolder.Read.All` (To count emails in in-place archives)
-*   `MailboxSettings.Read` (To distinguish user and shared mailboxes)
+#### Exchange Online Planner Permissions
+*   `User.Read.All` (To list users and resolve mailbox IDs)
+*   `Mail.ReadBasic.All` (Preferred for standard email and shared mailbox counts; does not read message bodies)
+*   `Mail.Read` (Required **only** when **Encrypted Email** scanning is enabled)
+*   `Contacts.Read` (Only if scanning contacts)
+*   `Calendars.Read` (Only if scanning calendars)
+*   `MailboxFolder.Read.All` (Only if scanning in-place archives)
+*   `MailboxSettings.Read` (Only if scanning shared mailboxes)
+*   `Group.Read.All` (Only if scanning M365 group mailboxes)
+*   *Optional — Exchange Online RBAC for Applications:* To restrict mailbox access to a specific scope instead of granting tenant-wide `Mail.*` permissions in Entra ID, configure [RBAC for Applications in Exchange Online](https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac). The planner accepts tokens without tenant-wide `Mail.*` roles and logs a notice when running under RBAC.
 
-#### Chat & Teams Planner Specific Permissions
-*   `Reports.Read.All` (To fetch automated M365 activity reports for heuristics estimation)
-*   `Chat.Read.All` (To scan private chats and chat memberships)
-*   `ChannelMessage.Read.All` (To estimate channel messages across teams)
-*   `ChannelSettings.Read.All` (To list channels)
-*   `TeamsActivity.Read.All` (To read Teams activity analytics)
-*   `TeamMember.Read.All` (To read team memberships)
-*   `Group.Read.All` (To list teams)
+#### Chat & Teams Planner Permissions
+*   **Last 6 Months (Heuristics) Mode — Dedicated App:**
+    *   `Reports.Read.All` only (No user-directory permission is required. Compatible with Microsoft 365 report-name concealment enabled; aggregate totals are unaffected.)
+*   **Deep Scan Mode — Dedicated App:**
+    *   `User.Read.All` (To enumerate Teams-licensed users)
+    *   `Reports.Read.All` (To fetch M365 Teams activity reports)
+    *   `Chat.Read.All` (To scan private chats and chat memberships)
+    *   `ChannelMessage.Read.All` (To estimate channel messages across teams)
+    *   `ChannelSettings.Read.All` (To list channels)
+    *   `TeamMember.Read.All` (To read team memberships)
+    *   `Group.Read.All` (To list teams)
 
-#### Files Planner Specific Permissions
-*   **Microsoft Graph > Application permissions**:
-    *   `Sites.Read.All` (To discover sites, subsites, lists, and document libraries)
-    *   `Files.Read.All` (To read drive items and folder hierarchies)
-    *   `LicenseAssignment.Read.All` (To read tenant license units)
-*   **SharePoint > Application permissions (Required for Shallow Scan)**:
-    *   Go to **API permissions > Add a permission > SharePoint > Application permissions** and select **`Sites.Read.All`**.
+#### Files (OneDrive & SharePoint) Planner Permissions
+*   **Tenant-Wide Scan:**
+    *   **Microsoft Graph > Application permissions**:
+        *   `Sites.Read.All` (Covers sites, subsites, lists, document libraries, and drive items; `Files.Read.All` is not required)
+        *   `LicenseAssignment.Read.All` *(Optional)* (Reads tenant license units to calibrate ETA tiers; if omitted, ETAs default conservatively to the lowest license tier)
+    *   **SharePoint > Application permissions (Required for Shallow Scan)**:
+        *   Go to **API permissions > Add a permission > SharePoint > Application permissions** and select **`Sites.Read.All`** (requires certificate upload in Step 3 below).
+*   **CSV-Scoped Scan (`Sites.Selected`):**
+    *   For scans limited to an uploaded CSV of specific sites, you may grant `Sites.Selected` on both Microsoft Graph and SharePoint and pre-grant read access on each target site instead of tenant-wide `Sites.Read.All`.
+*   *Data Access Note:* **Shallow Scan** reads metadata only via SharePoint REST. **Deep Scan** downloads up to the first 10 KB of each file to detect encrypted files.
 
 5.  Click **Add permissions**.
 6.  **Crucial Step**: Click **"Grant admin consent for [Your Organization]"** and confirm "Yes". All status icons should turn green.
@@ -193,11 +201,17 @@ You will need three values from your App Registration:
 2.  **Client ID**: Found on the app's Overview page ("Application (client) ID").
 3.  **Client Secret**:
     *   Go to **Certificates & secrets > New client secret**.
-    *   Add a description and click **Add**.
+    *   Add a description, choose a short expiration window matching your assessment duration, and click **Add**.
     *   Copy the **"Value"** immediately (you won't see it again).
 4.  **Certificate Upload (For Files Shallow Scan)**:
     *   You do **not** need to manually create a certificate ahead of time. When you click **"Get Migration Estimates"** in the Files Planner with **Shallow Scan** enabled, the tool automatically generates `certificate.pem` (and `passkey.pfx`) inside the `certificate/<tenant_id>_<client_id>/` folder in the project root directory and pops up a **Certificate Upload** dialog.
     *   Click **Copy Path** in the dialog, navigate to your App Registration in the Azure Portal under **Certificates & secrets > Certificates > Upload certificate**, upload the generated `certificate.pem` file, and click **Continue** in the app.
+
+### 4. Post-Scan Teardown Checklist
+Once your migration assessment is complete:
+1.  **Revoke admin consent** for the application permissions in Microsoft Entra ID.
+2.  **Delete all client secrets and uploaded certificates** from the App Registration (and delete any local `certificate/` files from the workstation).
+3.  **Delete temporary App Registrations** created specifically for the assessment.
 
 ---
 

@@ -25,6 +25,7 @@ from util.auth_manager import TokenManager
 from util.connectors import UrlInvoker
 from util.enums import FailureType
 from util.monitoring import ResourceMonitor
+from util.scope_validator import TEARDOWN_REMINDER
 from util.utils import ScanConfig
 from util.constants import *
 from util import run_logger
@@ -1760,19 +1761,43 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         raise Exception(
             "Missing Credentials for Delta Scan (CSV missing some columns)."
         )
-    # Determine scopes based on what is missing
+    # Determine scopes based on estimation mode
+    if getattr(config, "mode", "sampling") == "heuristics":
+      required_scopes = ["Reports.Read.All"]
+      allowed_scopes = {"Reports.Read.All"}
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=required_scopes,
+          allowed_scopes=allowed_scopes,
+      )
+      self.log_msg(
+          "Heuristics mode active: skipping Graph user discovery "
+          "(only Reports.Read.All is required)."
+      )
+      self.ui_update(
+          "user_discovery",
+          status="Skipped (Heuristics)",
+          count=0,
+          user_count=0,
+      )
+      return [], existing_data
+
     required_scopes = [
-        "User.Read.All", 
-        "Reports.Read.All", 
-        "Chat.Read.All", 
+        "User.Read.All",
+        "Reports.Read.All",
+        "Chat.Read.All",
         "ChannelMessage.Read.All",
         "ChannelSettings.Read.All",
         "TeamMember.Read.All",
         "Group.Read.All",
-        "TeamsActivity.Read.All",
     ]
+    allowed_scopes = set(required_scopes)
 
-    manager.authenticate_all(None, required_scopes=required_scopes)
+    manager.authenticate_all(
+        self.log_msg,
+        required_scopes=required_scopes,
+        allowed_scopes=allowed_scopes,
+    )
 
     self.ui_update("user_discovery", status="Fetching...", count=0)
 
@@ -2006,6 +2031,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
           "total_items": res.get("channel_messages", 0) + res.get("private_chat_messages", 0),
       })
 
+    self.log_msg(TEARDOWN_REMINDER)
     self.ui_update("phase_status", source="plan_generation", status="complete")
     time.sleep(2)
     self.ui_update("complete", data=result_data)
