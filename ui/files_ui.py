@@ -22,6 +22,28 @@ import pandas as pd
 import math
 import re
 
+ENCRYPTED_FILES_TOOLTIP_TEXT = (
+    "Deep Scan only. Enabling this option temporarily downloads up to the "
+    "first 10 KB of each file's content into memory to check RMS/MIP "
+    "encryption headers and discards those bytes immediately without writing "
+    "them to disk. Causes performance degradation."
+)
+
+ENCRYPTED_FILES_CONSENT_TITLE = "Data Access & Performance Consent"
+ENCRYPTED_FILES_CONSENT_MSG = (
+    "Enabling 'Scan for Encrypted Files (RMS/MIP)' goes beyond standard "
+    "metadata-only scanning.\n\n"
+    "Data Access Notice: To detect RMS/MIP protection, this tool temporarily "
+    "downloads up to the first 10 KB (10,240 bytes) of each file's content "
+    "into local memory to inspect encryption headers. Those bytes are "
+    "discarded immediately after inspection and are never written to disk "
+    "or transmitted externally.\n\n"
+    "Performance Impact: This requires an additional request per file and "
+    "will cause significant performance degradation. Enable this only if you "
+    "need to identify RMS/MIP protected files.\n\n"
+    "Do you consent to this file content inspection and wish to continue?"
+)
+
 def format_range(low, high):
   def format_boundary(kb_val):
     if kb_val >= 1024**4:
@@ -256,6 +278,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         border_color=COLOR_TEXT_SUB,
     )
     self.cb_encrypted_files.pack(side="left", padx=10)
+    self.cb_encrypted_files_tooltip = ui_utils.ToolTip(
+        self.cb_encrypted_files, ENCRYPTED_FILES_TOOLTIP_TEXT
+    )
 
     self.cb_depth_report = ctk.CTkCheckBox(
         additional_settings_frame,
@@ -2129,6 +2154,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.val_eta_max_users = self.eta_max_users.get()
     self.val_parallel_batches = self.parallel_batches.get()
 
+    config = self._get_scan_configuration()
+    is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
+
     # Shallow Scan estimates versions from StorageMetrics at no extra cost.
     if self.val_include_file_versions and not self.val_shallow_scan:
         warning_msg = (
@@ -2146,21 +2174,17 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if not should_continue:
             return
 
-    if self.val_scan_encrypted_files:
-        warning_msg = (
-            "Enabling 'Scan for Encrypted Files (RMS/MIP)' will cause performance degradation "
-            "as it requires fetching content headers for every single file to detect encryption. "
-            "It is highly recommended to only enable this if you need to identify RMS/MIP protected files.\n\n"
-            "Would you still like to continue?"
-        )
+    encrypted_scan_consented = False
+    if self.val_scan_encrypted_files and not self.val_shallow_scan and not is_report_upload:
         should_continue = messagebox.askyesno(
-            title="Performance Warning",
-            message=warning_msg,
+            title=ENCRYPTED_FILES_CONSENT_TITLE,
+            message=ENCRYPTED_FILES_CONSENT_MSG,
             icon="warning",
             parent=self
         )
         if not should_continue:
             return
+        encrypted_scan_consented = True
       
     disclaimer_text = (
         "The estimations provided by this tool are calculated projections"
@@ -2179,13 +2203,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     if not should_proceed:
       return
 
-    config = self._get_scan_configuration()
-
     # Start a new run log before certificate steps so their messages land in it.
     run_logger.start_run("files")
+    if encrypted_scan_consented:
+      run_logger.log(
+          "Encrypted file scanning (RMS/MIP) enabled: user consented to "
+          "temporary in-memory inspection of up to 10 KB per file "
+          "(discarded immediately; never written to disk)."
+      )
     self._runtime_summary_logged = False
 
-    is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
     if getattr(self, "val_shallow_scan", False) and not is_report_upload:
       if not shallow_ui_helpers.ensure_certificates_and_prompt(self, config, ctk):
         return
