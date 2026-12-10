@@ -28,7 +28,6 @@ from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
 from util.rate_limiter import HybridLimiter
-from util.state_registry import AuditLogger
 from util.state_registry import MetricsRegistry
 
 logger = logging.getLogger(__name__)
@@ -39,7 +38,6 @@ class MigrationScanner:
 
   client: GraphBatchClient
   metrics: MetricsRegistry
-  audit_logger: AuditLogger | None
   default_limiter: HybridLimiter
   chat_limiter: HybridLimiter
   chat_batch_limiter: HybridLimiter
@@ -51,7 +49,6 @@ class MigrationScanner:
       self,
       client: GraphBatchClient,
       metrics: MetricsRegistry,
-      audit_logger: AuditLogger | None = None,
       default_limiter: HybridLimiter | None = None,
       chat_limiter: HybridLimiter | None = None,
       chat_batch_limiter: HybridLimiter | None = None,
@@ -61,7 +58,6 @@ class MigrationScanner:
   ) -> None:
     self.client = client
     self.metrics = metrics
-    self.audit_logger = audit_logger
     self.log_func = log_func
     self.default_limiter = default_limiter or HybridLimiter(
         requests_per_second=20.0
@@ -123,7 +119,6 @@ class MigrationScanner:
             token_data,
             self.metrics,
             self.chat_limiter,
-            self.audit_logger,
         )
         response_data = response.json()
         value = response_data.get("value", [])

@@ -27,7 +27,6 @@ import aiohttp
 import requests
 from util.auth_manager import TokenManager
 from util.rate_limiter import HybridLimiter
-from util.state_registry import AuditLogger
 from util.state_registry import MetricsRegistry
 
 
@@ -242,7 +241,6 @@ class GraphBatchClient:
       token_data: dict[str, Any],
       metrics: MetricsRegistry,
       limiter: HybridLimiter,
-      audit_logger: AuditLogger | None = None,
       max_retries: int = 3,
       backoff: int = 2,
   ) -> requests.Response:
@@ -257,26 +255,6 @@ class GraphBatchClient:
         response = session.get(url, headers=headers, timeout=30.0)
         latency = time.monotonic() - start_call
         metrics.record_api_call(latency, response.status_code)
-
-        payload_count = None
-        if response.status_code == 200:
-          try:
-            data = response.json()
-            payload_count = len(
-                data.get("value", []) or data.get("responses", [])
-            )
-          except ValueError:
-            payload_count = 1
-
-        if audit_logger:
-          audit_logger.log_event({
-              "type": "api_call",
-              "url": url,
-              "status_code": response.status_code,
-              "latency_sec": round(latency, 3),
-              "retry_attempt": retries - 1,
-              "returned_elements": payload_count,
-          })
 
         if response.status_code == 200:
           return response
