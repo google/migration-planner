@@ -16,13 +16,16 @@
 
 import csv
 import io
+import json
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import requests
 
 from util import csv_utils
+from util import redactor
 
 
 class CsvFormattingTest(unittest.TestCase):
@@ -191,6 +194,74 @@ class ResolveUsersFromCsvTest(unittest.TestCase):
     self.assertEqual(len(err_logs), 1)
     self.assertIn("...", err_logs[0])
     self.assertNotIn("x" * 350, err_logs[0])
+
+  def test_request_exception_summary_is_secret_free(self):
+    sample_jwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJzYW1wbGUifQ.c2FtcGxlLXNpZw"
+    manager, session = self._make_manager(
+        requests.exceptions.ConnectionError(
+            f"Proxy echoed Authorization: Bearer {sample_jwt}"
+        )
+    )
+    stop_event = threading.Event()
+    logs = []
+
+    with patch.object(stop_event, "wait", return_value=False):
+      res = csv_utils.resolve_users_from_csv(
+          manager,
+          ["alice@example.com"],
+          stop_event=stop_event,
+          log_func=logs.append,
+      )
+
+    self.assertEqual(res, [])
+    # Request exceptions are retried: 3 lookup URLs x 3 attempts each.
+    self.assertEqual(session.get.call_count, 9)
+    lookup_logs = [m for m in logs if "[ERROR] Could not resolve user" in m]
+    self.assertEqual(len(lookup_logs), 1)
+    self.assertIn("ConnectionError", lookup_logs[0])
+    self.assertIn(redactor.SECRET, lookup_logs[0])
+    self.assertNotIn(sample_jwt, lookup_logs[0])
+
+  def test_unexpected_exception_is_recorded_without_retry(self):
+    manager, session = self._make_manager(RuntimeError("unexpected"))
+    logs = []
+
+    res = csv_utils.resolve_users_from_csv(
+        manager,
+        ["alice@example.com"],
+        stop_event=threading.Event(),
+        log_func=logs.append,
+    )
+
+    self.assertEqual(res, [])
+    self.assertEqual(session.get.call_count, 1)
+    self.assertTrue(any("RuntimeError: unexpected" in m for m in logs))
+    manager.return_token_slot.assert_called_once()
+
+  def test_http_status_logs_structured_graph_fields(self):
+    body = {
+        "error": {
+            "code": "Authorization_RequestDenied",
+            "message": "Insufficient privileges to complete the operation.",
+        }
+    }
+    status_403 = MagicMock(status_code=403, text=json.dumps(body))
+    status_403.json.return_value = body
+    manager, _ = self._make_manager(lambda url, **_: status_403)
+    logs = []
+
+    res = csv_utils.resolve_users_from_csv(
+        manager,
+        ["alice@example.com"],
+        stop_event=threading.Event(),
+        log_func=logs.append,
+    )
+
+    self.assertEqual(res, [])
+    lookup_logs = [m for m in logs if "[ERROR] Could not resolve user" in m]
+    self.assertEqual(len(lookup_logs), 1)
+    self.assertIn("HTTP 403: code=Authorization_RequestDenied", lookup_logs[0])
+    self.assertNotIn('{"error"', lookup_logs[0])
 
   def test_releases_token_slot_before_backoff_honors_retry_after_and_skips_final_sleep(self):
     throttled = MagicMock(status_code=429, headers={"Retry-After": "7"}, text="slow down")

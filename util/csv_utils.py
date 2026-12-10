@@ -22,7 +22,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import urllib.parse
 
 import pandas as pd
+import requests
 
+from util import redactor
 from util.constants import GRAPH_BASE_URL
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -93,11 +95,18 @@ class SafeCsvWriter:
       self.writerow(row)
 
 
-def _truncate_error(text: str, max_len: int = _MAX_ERROR_TEXT_LEN) -> str:
-  flat = " ".join((text or "").split())
-  if len(flat) <= max_len:
-    return flat
-  return flat[: max_len - 3].rstrip() + "..."
+def _summarize_exception(exc: Exception) -> str:
+  """Returns a single-line, secret-free summary of an exception."""
+  summary = redactor.sanitize_secrets(f"{type(exc).__name__}: {exc}")
+  return redactor.truncate(" ".join(summary.split()), _MAX_ERROR_TEXT_LEN)
+
+
+def _summarize_http_status(response: Any) -> str:
+  """Returns the HTTP status plus structured, secret-free Graph response fields."""
+  detail = redactor.format_http_error(response, _MAX_ERROR_TEXT_LEN)
+  if detail:
+    return f"HTTP {response.status_code}: {detail}"
+  return f"HTTP {response.status_code}"
 
 
 def _retry_delay(response: Any, attempt: int, max_wait: float = 30.0) -> float:
@@ -198,18 +207,20 @@ def resolve_users_from_csv(
             if r.status_code == 200:
               lookup_error = None
             else:
-              lookup_error = f"HTTP {r.status_code}: {_truncate_error(r.text)}"
+              lookup_error = _summarize_http_status(r)
             break
-          except Exception as error:
-            lookup_error = f"{type(error).__name__}: {error}"
+          except (requests.RequestException, ValueError) as exc:
+            lookup_error = _summarize_exception(exc)
             if attempt < 2:
               manager.return_token_slot(token_data)
               token_data = None
               stop_event.wait(1 << attempt)
         if lookup_error:
           errors.append(f"{u} -> {lookup_error}")
-    except Exception as error:
-      errors.append(f"{type(error).__name__}: {error}")
+    except Exception as exc:
+      # Records unexpected exceptions for this entry so the remaining entries
+      # still resolve.
+      errors.append(_summarize_exception(exc))
     finally:
       if token_data is not None:
         manager.return_token_slot(token_data)
@@ -217,8 +228,8 @@ def resolve_users_from_csv(
 
   processed_count = 0
   not_attempted_count = 0
-  with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-    futures = {exc.submit(resolve_one, e): e for e in emails}
+  with ThreadPoolExecutor(max_workers=min(50, len(emails))) as executor:
+    futures = {executor.submit(resolve_one, e): e for e in emails}
     for f in as_completed(futures):
       if stop_event.is_set():
         break
@@ -226,8 +237,8 @@ def resolve_users_from_csv(
       processed_count += 1
       try:
         res, errors = f.result()
-      except Exception as error:
-        res, errors = None, [f"{type(error).__name__}: {error}"]
+      except Exception as exc:
+        res, errors = None, [_summarize_exception(exc)]
       if res:
         resolved.append(res)
         _notify(len(resolved))

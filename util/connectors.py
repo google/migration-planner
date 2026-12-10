@@ -3,6 +3,8 @@ import threading
 
 from util import redactor
 from util.auth_manager import TokenManager
+# Endpoint constants are defined once in util.constants and re-exported here.
+from util.constants import GRAPH_BASE_URL, GRAPH_BETA_URL, TOKEN_URL_TEMPLATE
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
 from typing import Any, Callable, Dict, List, Optional
@@ -13,9 +15,6 @@ import time
 import base64
 import json
 
-TOKEN_URL_TEMPLATE = "https://login.microsoftonline.com/{0}/oauth2/v2.0/token"
-GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
-GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 MAX_RETRIES = 30
 MAX_AUTH_RETRIES = 3
 BACKOFF = 2
