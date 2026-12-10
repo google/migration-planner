@@ -27,4 +27,7 @@ Pillow>=13.0.0,<14
 psutil>=7.0.0,<8
 requests>=2.32.4,<3
 sortedcontainers>=2.4.0,<3
+# OS trust store for TLS verification. Keep this lower bound in sync with
+# MIN_TRUSTSTORE_VERSION in util/tls.py (enforced by tests/tls_and_compat_test.py).
+truststore>=0.10.5,<1
 urllib3>=2.6.0,<3

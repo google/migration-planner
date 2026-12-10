@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "lockfile": "requirements.lock",
-  "lockfile_sha256": "5100d0389941e82ffb5a38536e7ed528286322a0d3aa43d1120157e9dacdbfbe",
+  "lockfile_sha256": "25f160c5ac0693dd518f87cc9087064d8d95e19d17e11e71db3c26244857c4fa",
   "environments": {
     "darwin:3.11": {
       "aiohappyeyeballs": "2.7.1",
@@ -27,6 +27,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "typing-extensions": "4.16.0",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
@@ -56,6 +57,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "typing-extensions": "4.16.0",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
@@ -85,6 +87,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
       "yarl": "1.25.1"
@@ -113,6 +116,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "typing-extensions": "4.16.0",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
@@ -142,6 +146,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "typing-extensions": "4.16.0",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
@@ -171,6 +176,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
       "yarl": "1.25.1"
@@ -199,6 +205,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "typing-extensions": "4.16.0",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
@@ -228,6 +235,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "typing-extensions": "4.16.0",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
@@ -257,6 +265,7 @@
       "python-dateutil": "4.0.0",
       "requests": "2.34.2",
       "sortedcontainers": "2.4.0",
+      "truststore": "0.10.5",
       "tzdata": "2026.6",
       "urllib3": "2.8.0",
       "yarl": "1.25.1"

@@ -42,6 +42,7 @@
     - [macOS](#macos)
     - [Linux (Ubuntu/Debian)](#linux-ubuntudebian)
   - [3. Dependency Drift Check & Updating Dependencies](#3-dependency-drift-check--updating-dependencies)
+  - [4. TLS Certificate Verification (OS Trust Store)](#4-tls-certificate-verification-os-trust-store)
 - [Setting up Microsoft Azure](#setting-up-microsoft-azure)
   - [1. Register the App](#1-register-the-app)
   - [2. Grant Permissions](#2-grant-permissions)
@@ -151,6 +152,18 @@ For local development or troubleshooting only, set `MIGRATION_PLANNER_ALLOW_DRIF
 uv pip compile --universal --generate-hashes --python-version 3.11 --no-emit-index-url requirements.in -o requirements.lock
 python3 tools/generate_lock_manifest.py
 ```
+
+### 4. TLS Certificate Verification (OS Trust Store)
+
+HTTPS connections verify server certificates against the **operating system's trust store** via the hash-locked [`truststore`](https://pypi.org/project/truststore/) package (minimum supported version **0.10.5**), so root CAs deployed for enterprise TLS-inspection proxies are honored.
+
+If `truststore` is missing, older than 0.10.5, or reports no version, the tool logs a warning (for example `truststore package not installed; using default verified CA bundle.`) and falls back to certifi's CA bundle. Certificate verification stays enabled either way. To resolve the warning, reinstall the locked dependencies inside your virtual environment:
+
+```bash
+python -m pip install --require-hashes -r requirements.lock
+```
+
+> **Maintainers:** when bumping `truststore`, keep its lower bound in `requirements.in` in sync with `MIN_TRUSTSTORE_VERSION` in `util/tls.py` (enforced by `tests/tls_and_compat_test.py`).
 
 ---
 
