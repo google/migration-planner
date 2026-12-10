@@ -2,6 +2,9 @@
 
 **Doc version: v2.1.0**
 
+> [!WARNING]
+> **Verify your download.** Download Migration Planner only from the official repository at <https://github.com/google/migration-planner>. Never run copies received by email, chat, file shares, or third-party links or mirrors: this tool handles your Microsoft Entra ID credentials and tenant data. See [Verify Your Download](#verify-your-download) before you install.
+
 ## What's new
 
 - **Files Shallow Scan (Default Mode for OneDrive & SharePoint)**:
@@ -36,6 +39,7 @@
 
 - [Introduction](#introduction)
 - [Prerequisites & Installation](#prerequisites--installation)
+  - [Verify Your Download](#verify-your-download)
   - [1. Python Version](#1-python-version)
   - [2. Installation Steps](#2-installation-steps)
     - [Windows](#windows)
@@ -44,8 +48,8 @@
   - [3. Setting up a Virtual Environment (Optional / Corp Policy)](#3-setting-up-a-virtual-environment-optional--corp-policy)
 - [Setting up Microsoft Azure](#setting-up-microsoft-azure)
   - [1. Register the App](#1-register-the-app)
-  - [2. Grant Permissions](#2-grant-permissions)
-  - [3. Get Credentials](#3-get-credentials)
+  - [2. Grant Permissions](#2-grant-permissions-dedicated-app-registration-per-workload--mode)
+  - [3. Get Credentials](#3-get-credentials--configure-certificate-for-files-shallow-scan)
 - [Running the Tool & Process Decoupling](#running-the-tool--process-decoupling)
 - [Tool Configuration & Scanning](#tool-configuration--scanning)
   - [Recommended Concurrency Settings](#recommended-concurrency-settings)
@@ -53,7 +57,7 @@
   - [Workflow B: Microsoft Files (OneDrive + SharePoint) Planner](#workflow-b-microsoft-onedrive--sharepoint)
   - [Workflow C: Microsoft Teams & Chat Planner](#workflow-c-microsoft-teams--chat-planner)
 - [Understanding the Results](#understanding-the-results)
-  - [Workflow A: Exchange Online Planner](#workflow-a-results-exchange-online-planner)
+  - [Workflow A: Exchange Online Planner](#workflow-a-results-microsoft-exchange-online)
   - [Workflow B: Microsoft Files (OneDrive + SharePoint) Planner](#workflow-b-results-microsoft-onedrive--sharepoint)
   - [Workflow C: Microsoft Teams & Chat Planner](#workflow-c-results-microsoft-teams--chat-planner)
 - [Outputs & Artifacts](#outputs--artifacts)
@@ -71,6 +75,17 @@ The Migration Planner is a desktop application designed to help deployment partn
 ---
 
 ## Prerequisites & Installation
+
+### Verify Your Download
+
+1.  **Use only the official source**: <https://github.com/google/migration-planner>, from the [Releases](https://github.com/google/migration-planner/releases) page or with `git clone`. Do not use copies shared by email, chat, file shares, or third-party sites.
+2.  **Confirm the release commit** (recommended):
+    ```bash
+    git clone --branch <release-tag> https://github.com/google/migration-planner.git
+    cd migration-planner
+    git rev-parse HEAD
+    ```
+    The commit SHA that `git rev-parse HEAD` prints must match the commit shown for `<release-tag>` on the Releases page. If it doesn't, delete the copy and download it again from the official repository.
 
 ### 1. Python Version
 
@@ -279,9 +294,9 @@ Click **"Show Advanced Settings"** to tune the performance:
         1. **Targeted Entity Scan (`Entity` CSV)**: Scan a specific subset of OneDrive users (`user@domain.com`) and/or SharePoint site collection URLs (`https://...`). Only one column named `Entity` is required:
            ```csv
            Entity
-           bugbash4@smh3v.onmicrosoft.com
-           https://smh3v.sharepoint.com/sites/sc2
-           https://smh3v.sharepoint.com/
+           alexw@contoso.onmicrosoft.com
+           https://contoso.sharepoint.com/sites/marketing
+           https://contoso.sharepoint.com/
            ```
            *Note*: Entries are validated against the enabled site types (Personal Sites vs. SharePoint Sites). Invalid entries that fail discovery are skipped and logged.
         2. **Recalculate ETA from Existing Site Report (`site_report_<timestamp>.csv`)**: If you already ran a Shallow Scan or Deep Scan and want to recalculate migration batches/ETAs (e.g., with a different **Max Parallel Batches** setting) without re-scanning the tenant, upload the previously generated `outputs/<timestamp>/site_report_<timestamp>.csv`. Both OneDrive and SharePoint site report CSVs (from Shallow Scan or Deep Scan) are supported.
@@ -476,4 +491,6 @@ You can also download just the log file via the **"Export logs"** button or the 
 *   **Estimates Only**: The estimations provided by this tool are calculated projections intended for preliminary planning only. Actual migration timelines (ETAs) and batch execution may vary based on network latencies, Microsoft/Google throttling policies, migration configurations, data complexity (e.g., large attachments) and the volume of delta migrations. These figures do not constitute a performance guarantee or a binding service level agreement (SLA).
 *   **Security**: This tool runs locally. No credentials or user data are sent to any external server other than the direct Microsoft Graph API calls required to fetch the counts. Log files generated by this script contain personally identifiable information and that you are solely responsible for securing your local environment and these files.
 *   **License & Additional Terms**: Use of this tool is governed by the Apache 2.0 license.
+*   **Reporting Security Issues**: Report suspected vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Do not open public GitHub issues for security problems.
+*   **Contributions & Feedback**: This repository is a read-only mirror and does not accept pull requests. Please share bug reports and feature requests through GitHub Issues; see [docs/contributing.md](docs/contributing.md).
 *   This is not an officially supported Google product. This project is not eligible for the [Google Open Source Software Vulnerability Rewards Program](https://bughunters.google.com/open-source-security).
