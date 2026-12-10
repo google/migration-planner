@@ -22,6 +22,9 @@ aiohttp>=3.13.0,<4
 certifi>=2026.2.25,<2028
 cryptography>=50.0.0,<52
 customtkinter>=5.2.2,<6
+# OS credential store (Windows Credential Manager, macOS Keychain, Linux
+# Secret Service) for the Shallow Scan certificate passphrase.
+keyring>=25.7.0,<26
 pandas>=3.0.0,<4
 Pillow>=13.0.0,<14
 psutil>=7.0.0,<8

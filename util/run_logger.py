@@ -49,6 +49,8 @@ COMPONENT_LOGGER_NAMES = (
     "chat.scanner",
     "util.batch_client",
     "core.cert_auth",
+    "util.credential_store",
+    "util.file_security",
     "util.files_shallow.cert_token_manager",
     "util.state_registry",
     "ui.files_shallow.shallow_ui_helpers",
