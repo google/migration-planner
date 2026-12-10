@@ -1,0 +1,8 @@
+# Populate the commit SHA and ref names inside git archives (including GitHub
+# Release / source zips, which omit .git/) for runtime provenance reporting.
+# The placeholders live in a plain-text file that is read, never executed.
+util/build_archival.txt export-subst
+
+# Keep lockfile and generated manifest line endings consistent across platforms.
+requirements.lock text eol=lf
+requirements.manifest.json text eol=lf

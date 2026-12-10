@@ -32,6 +32,8 @@ from util.utils import ScanConfig
 from util.constants import *
 from util import csv_utils
 from util import legacy_cleanup
+from util import dependency_guard
+from util import provenance
 from util import run_logger
 
 class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
@@ -210,9 +212,11 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
   def go_back_to_selector(self):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    selector_path = os.path.join(current_dir, "../migration_planner.py")
+    repo_root = os.path.dirname(current_dir)
+    selector_path = os.path.join(repo_root, "migration_planner.py")
     subprocess.Popen(
         [sys.executable, selector_path],
+        cwd=repo_root,
         start_new_session=True,
         close_fds=True,
         stdin=subprocess.DEVNULL,
@@ -1595,6 +1599,11 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
@@ -1993,6 +2002,21 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         batch_path = os.path.join(teams_batches_dir, f"{safe_name}.csv")
         csv_utils.safe_to_csv(batch_export, batch_path, index=False)
         local_storage.restrict_file_permissions(batch_path)
+
+    try:
+      provenance.write_provenance_manifest(
+          output_dir,
+          workload="chat",
+          execution_mode=config.mode,
+          source=config.user_source,
+      )
+      self.log_msg(
+          "Provenance manifest written to:"
+          f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+      )
+    except Exception as manifest_err:  # pylint: disable=broad-except
+      # Provenance is a support signal only; never fail a completed scan over it.
+      self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
 
     result_data = {
         "total_users": 0,

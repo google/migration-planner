@@ -1,15 +1,10 @@
-# Packages the Migration Planner needs. Install with:
-#   pip install -r requirements.txt
-# tkinter is also required. It ships with Python on Windows and macOS; on
-# Debian or Ubuntu install the python3-tk system package.
-aiohttp
-certifi
-cryptography
-customtkinter
-pandas
-Pillow
-psutil
-requests
-sortedcontainers
-truststore
-urllib3
+# Hash-pinned runtime dependencies compiled from requirements.in.
+#
+# Preferred installation (inside a fresh virtual environment):
+#   pip install --require-hashes -r requirements.lock
+#
+# This file delegates to requirements.lock so legacy `pip install -r requirements.txt`
+# invocations automatically inherit full SHA-256 hash verification.
+# tkinter is also required: it ships with Python on Windows/macOS; on
+# Debian/Ubuntu install the `python3-tk` system package.
+-r requirements.lock

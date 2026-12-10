@@ -55,10 +55,11 @@ class UrlInvoker():
         context: str = ""
     ) -> List[Dict[str, Any]]:
 
+        # Initialised before the try so the finally/return below stay valid even
+        # if no token slot can be checked out (e.g. the manager never signed in).
         token_data = None
         final_responses = []
         failed_responses = []
-
         try:
             # Failsafe
             if logger is None:

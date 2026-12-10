@@ -53,9 +53,35 @@ be taken as guarantee or SLA.
 import os
 import subprocess
 import sys
-import customtkinter as ctk
+
+from util import dependency_guard
+
+try:
+  import customtkinter as ctk
+except ModuleNotFoundError:
+  dependency_guard.run_startup_check()
+  raise
+
 from util.constants import *
 from util.tls import configure_os_truststore
+
+_WORKLOAD_MODULES = {
+    "Exchange": "scripts.exchange_online",
+    "Chat": "scripts.chats",
+    "Files": "scripts.files",
+}
+
+
+def launch_workload(selection: str, base_dir: str | None = None):
+  """Launches an allowlisted planner module with cwd pinned to the repo root."""
+  module_name = _WORKLOAD_MODULES.get(selection)
+  if module_name is None:
+    return None
+  current_dir = base_dir or os.path.dirname(os.path.abspath(__file__))
+  return subprocess.Popen(
+      [sys.executable, "-m", module_name],
+      cwd=current_dir,
+  )
 
 class SelectorApp(ctk.CTk):
   """Main application for workload selection."""
@@ -101,19 +127,17 @@ class SelectorApp(ctk.CTk):
   def launch_selected(self):
     selection = self.combobox.get()
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    if selection == "Exchange":
-      module_name = "scripts.exchange_online"
-    elif selection == "Chat":
-      module_name = "scripts.chats"
-    elif selection == "Files":
-      module_name = "scripts.files"
-    else:
+    if launch_workload(selection, base_dir=current_dir) is None:
       return
-    subprocess.Popen([sys.executable, "-m", module_name])
     self.destroy()
 
 
-if __name__ == "__main__":
+def main():
+  dependency_guard.run_startup_check()
   configure_os_truststore()
   app = SelectorApp()
   app.mainloop()
+
+
+if __name__ == "__main__":
+  main()

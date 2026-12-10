@@ -2,6 +2,9 @@
 
 **Doc version: v2.1.0**
 
+> [!WARNING]
+> **Verify your download.** Download Migration Planner only from the official repository at <https://github.com/google/migration-planner>. Never run copies received by email, chat, file shares, or third-party links or mirrors: this tool handles your Microsoft Entra ID credentials and tenant data. See [Verify Your Download](#verify-your-download) before you install.
+
 ## What's new
 
 - **Files Shallow Scan (Default Mode for OneDrive & SharePoint)**:
@@ -10,7 +13,7 @@
   - **Automated Deep Scan Recommendations**: Sites containing an entity (Site, Subsite, or Document Library) exceeding **500k items** (Large Resources) are included in batch planning and ETA calculations like any other site, and are additionally exported to `suggested_batches/DeepScanRecommended.csv` for targeted Deep Scans. A warning reminds you that entities with >500k items must be split into smaller entities before migration.
   - **Failed Document Library Tracking**: Surfaces a **Failed Document Library Count** card on the results dashboard and a `Failed DL Count` column in exported CSV reports if any Document Library fails to scan.
   - **Site Report CSV Upload for Instant ETA Recalculation**: Upload a previously generated `site_report_<timestamp>.csv` (from either Shallow Scan or Deep Scan, covering both OneDrive and SharePoint sites) via **Upload CSV** to recalculate migration batches and ETAs without re-scanning. If app credentials are provided, the tenant's license count is fetched so ETAs use the correct license tier; otherwise the lowest tier is assumed and a warning is shown.
-  - **Note**: The new feature requires an additional library `cryptography`. Please run `pip install cryptography` or `pip3 install cryptography` if faced with errors like `ModuleNotFoundError: No module named 'cryptography'`
+  - **Note**: Dependencies (including `cryptography`) are hash-pinned in `requirements.lock`. Reinstall inside a fresh virtual environment with `pip install --require-hashes -r requirements.lock` if you see missing-module errors.
 
 ## DISCLAIMER
 
@@ -36,16 +39,18 @@
 
 - [Introduction](#introduction)
 - [Prerequisites & Installation](#prerequisites--installation)
+  - [Verify Your Download](#verify-your-download)
   - [1. Python Version](#1-python-version)
-  - [2. Installation Steps](#2-installation-steps)
+  - [2. Installation Steps (Fresh Virtual Environment + Hash-Locked Dependencies)](#2-installation-steps-fresh-virtual-environment--hash-locked-dependencies)
     - [Windows](#windows)
     - [macOS](#macos)
     - [Linux (Ubuntu/Debian)](#linux-ubuntudebian)
-  - [3. Setting up a Virtual Environment (Optional / Corp Policy)](#3-setting-up-a-virtual-environment-optional--corp-policy)
+  - [3. Dependency Drift Check & Updating Dependencies](#3-dependency-drift-check--updating-dependencies)
+  - [4. TLS Certificate Verification (OS Trust Store)](#4-tls-certificate-verification-os-trust-store)
 - [Setting up Microsoft Azure](#setting-up-microsoft-azure)
   - [1. Register the App](#1-register-the-app)
-  - [2. Grant Permissions](#2-grant-permissions)
-  - [3. Get Credentials](#3-get-credentials)
+  - [2. Grant Permissions](#2-grant-permissions-dedicated-app-registration-per-workload--mode)
+  - [3. Get Credentials](#3-get-credentials--configure-certificate-for-files-shallow-scan)
 - [Running the Tool & Process Decoupling](#running-the-tool--process-decoupling)
 - [Tool Configuration & Scanning](#tool-configuration--scanning)
   - [Recommended Concurrency Settings](#recommended-concurrency-settings)
@@ -53,7 +58,7 @@
   - [Workflow B: Microsoft Files (OneDrive + SharePoint) Planner](#workflow-b-microsoft-onedrive--sharepoint)
   - [Workflow C: Microsoft Teams & Chat Planner](#workflow-c-microsoft-teams--chat-planner)
 - [Understanding the Results](#understanding-the-results)
-  - [Workflow A: Exchange Online Planner](#workflow-a-results-exchange-online-planner)
+  - [Workflow A: Exchange Online Planner](#workflow-a-results-microsoft-exchange-online)
   - [Workflow B: Microsoft Files (OneDrive + SharePoint) Planner](#workflow-b-results-microsoft-onedrive--sharepoint)
   - [Workflow C: Microsoft Teams & Chat Planner](#workflow-c-results-microsoft-teams--chat-planner)
 - [Outputs & Artifacts](#outputs--artifacts)
@@ -72,73 +77,108 @@ The Migration Planner is a desktop application designed to help deployment partn
 
 ## Prerequisites & Installation
 
+### Verify Your Download
+
+1.  **Use only the official source**: <https://github.com/google/migration-planner>, from the [Releases](https://github.com/google/migration-planner/releases) page or with `git clone`. Do not use copies shared by email, chat, file shares, or third-party sites.
+2.  **Confirm the release commit** (recommended):
+    ```bash
+    git clone --branch <release-tag> https://github.com/google/migration-planner.git
+    cd migration-planner
+    git rev-parse HEAD
+    ```
+    The commit SHA that `git rev-parse HEAD` prints must match the commit shown for `<release-tag>` on the Releases page. If it doesn't, delete the copy and download it again from the official repository.
+
 ### 1. Python Version
 
-Please ensure you have **Python 3.10** or newer installed on your system.
+The hash-locked dependency file (`requirements.lock`) supports **Python 3.11 through 3.13** across Windows, macOS, and Linux (Python 3.10 reached EOL in October 2026 and cannot receive `Pillow >= 13.0.0` security fixes).
 
-### 2. Installation Steps
+> **Current runtime note:** the tool itself currently requires Python **3.12** or **3.13**.
+
+### 2. Installation Steps (Fresh Virtual Environment + Hash-Locked Dependencies)
+
+Always install Migration Planner into a **fresh virtual environment** using the hash-pinned lockfile (`requirements.lock`) rather than installing unpinned packages globally.
 
 #### Windows
-1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download the latest installer.
+1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download a supported Python 3.12 or 3.13 installer.
     *   **Important**: Ensure the checkbox **"tcl/tk and IDLE"** is selected during installation (it is usually selected by default). This installs the necessary GUI components.
     *   **Important**: Check the box **"Add Python to PATH"** during installation.
-2.  **Verify Installation**: Open Command Prompt (cmd) or PowerShell and make sure the following commands run successfully and return you the version ids of python and pip:
+2.  **Verify Installation**: Open Command Prompt (cmd) or PowerShell and confirm `python` and `pip` work:
     ```cmd
     python --version
     pip --version
     ```
-3.  **Install Dependencies**: Run the following command:
+3.  **Create a Fresh Virtual Environment & Install Hash-Locked Dependencies** (from the repository root):
     ```cmd
-    pip install customtkinter requests pandas psutil Pillow urllib3 sortedcontainers aiohttp certifi cryptography
+    python -m venv venv
+    .\venv\Scripts\activate
+    python -m pip install --require-hashes -r requirements.lock
     ```
 
 #### macOS
-1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download the macOS installer. Alternatively, use Homebrew from the terminal (`brew install python`).
-2.  **Install Tkinter**: If you are using Homebrew or encounter GUI errors, you may need to explicitly install the Tkinter library:
+1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download a supported macOS installer, or install via Homebrew (`brew install python@3.12`).
+2.  **Install Tkinter**: If you are using Homebrew or encounter GUI errors, install the Tkinter library:
     ```bash
     brew install python-tk
     ```
-3.  **Verify Installation**: Open Command Prompt (cmd) or PowerShell and make sure the following commands run successfully and return you the version ids of python and pip:
+3.  **Verify Installation**: Open Terminal and confirm `python3` and `pip3` work:
     ```bash
     python3 --version
     pip3 --version
     ```
-4.  **Install Dependencies**:
+4.  **Create a Fresh Virtual Environment & Install Hash-Locked Dependencies** (from the repository root):
     ```bash
-    pip3 install customtkinter requests pandas psutil Pillow urllib3 sortedcontainers aiohttp certifi cryptography
+    python3 -m venv venv
+    source venv/bin/activate
+    python -m pip install --require-hashes -r requirements.lock
     ```
 
 #### Linux (Ubuntu/Debian)
-1.  **Install Python**: Python is usually pre-installed. If not, run:
+1.  **Install Python, venv, and Tkinter**:
     ```bash
     sudo apt-get update
-    sudo apt-get install python3 python3-pip
+    sudo apt-get install python3 python3-pip python3-venv python3-tk
     ```
-2.  **Install Tkinter**: Linux often requires the separate Tkinter package:
+2.  **Create a Fresh Virtual Environment & Install Hash-Locked Dependencies** (from the repository root):
     ```bash
-    sudo apt-get install python3-tk
-    ```
-3.  **Install Dependencies**:
-    ```bash
-    pip3 install customtkinter requests pandas psutil Pillow urllib3 sortedcontainers aiohttp certifi cryptography
-    ```
-
-### 3. Setting up a Virtual Environment (Optional / Corp Policy)
-
-If your organization restricts installing packages globally, use a virtual environment:
-
-1.  **Create the environment**:
-    ```bash
-    # Windows
-    python -m venv venv
-
-    # Mac/Linux
     python3 -m venv venv
+    source venv/bin/activate
+    python -m pip install --require-hashes -r requirements.lock
     ```
-2.  **Activate the environment**:
-    *   Windows: `.\venv\Scripts\activate`
-    *   Mac/Linux: `source venv/bin/activate`
-3.  **Install packages** as shown above inside this environment.
+
+### 3. Dependency Drift Check & Updating Dependencies
+
+At startup, `util/dependency_guard.py` runs a fast accidental-drift version check against `requirements.manifest.json` (generated from `requirements.lock`) and **blocks startup (exit code 2) by default** if installed package versions drift from the lockfile. You can also run it directly:
+
+```bash
+# Check installed versions against the lockfile manifest (strict by default)
+python -m util.dependency_guard
+
+# Optional: also verify PEP 376 RECORD SHA-256 hashes (slower)
+python -m util.dependency_guard --verify-record --json
+```
+
+For local development or troubleshooting only, set `MIGRATION_PLANNER_ALLOW_DRIFT=1` (or pass `--allow-drift` to the CLI) to warn and continue instead of blocking startup.
+
+> **Scope note:** A Python startup check detects *accidental* dependency drift only — it cannot stop deliberate local tampering (`.pth` hooks execute before user code, `.pyc` bytecode is unhashed in `RECORD`, and `RECORD` is mutable on disk). Integrity depends on installing `requirements.lock` with `--require-hashes` in a fresh virtual environment paired with scheduled CI vulnerability scanning.
+
+**For maintainers updating dependencies:** edit version-bounded direct dependencies in `requirements.in` and regenerate both `requirements.lock` and `requirements.manifest.json`:
+
+```bash
+uv pip compile --universal --generate-hashes --python-version 3.11 --no-emit-index-url requirements.in -o requirements.lock
+python3 tools/generate_lock_manifest.py
+```
+
+### 4. TLS Certificate Verification (OS Trust Store)
+
+HTTPS connections verify server certificates against the **operating system's trust store** via the hash-locked [`truststore`](https://pypi.org/project/truststore/) package (minimum supported version **0.10.5**), so root CAs deployed for enterprise TLS-inspection proxies are honored.
+
+If `truststore` is missing, older than 0.10.5, or reports no version, the tool logs a warning (for example `truststore package not installed; using default verified CA bundle.`) and falls back to certifi's CA bundle. Certificate verification stays enabled either way. To resolve the warning, reinstall the locked dependencies inside your virtual environment:
+
+```bash
+python -m pip install --require-hashes -r requirements.lock
+```
+
+> **Maintainers:** when bumping `truststore`, keep its lower bound in `requirements.in` in sync with `MIN_TRUSTSTORE_VERSION` in `util/tls.py` (enforced by `tests/tls_and_compat_test.py`).
 
 ---
 
@@ -279,9 +319,9 @@ Click **"Show Advanced Settings"** to tune the performance:
         1. **Targeted Entity Scan (`Entity` CSV)**: Scan a specific subset of OneDrive users (`user@domain.com`) and/or SharePoint site collection URLs (`https://...`). Only one column named `Entity` is required:
            ```csv
            Entity
-           bugbash4@smh3v.onmicrosoft.com
-           https://smh3v.sharepoint.com/sites/sc2
-           https://smh3v.sharepoint.com/
+           alexw@contoso.onmicrosoft.com
+           https://contoso.sharepoint.com/sites/marketing
+           https://contoso.sharepoint.com/
            ```
            *Note*: Entries are validated against the enabled site types (Personal Sites vs. SharePoint Sites). Invalid entries that fail discovery are skipped and logged.
         2. **Recalculate ETA from Existing Site Report (`site_report_<timestamp>.csv`)**: If you already ran a Shallow Scan or Deep Scan and want to recalculate migration batches/ETAs (e.g., with a different **Max Parallel Batches** setting) without re-scanning the tenant, upload the previously generated `outputs/<timestamp>/site_report_<timestamp>.csv`. Both OneDrive and SharePoint site report CSVs (from Shallow Scan or Deep Scan) are supported.
@@ -297,6 +337,7 @@ Click **"Show Advanced Settings"** to configure your scan mode:
     *   **Include Historical File Versions** stays available in Shallow Scan at no extra cost. For each Document Library, the corpus including versions is estimated as `TotalSize − AdditionalFileStreamSize` (never below the active size), and every version is treated as a file of the library's average size: estimated files = corpus incl. versions ÷ (`TotalFileStreamSize` ÷ `TotalFileCount`), plus a 10% buffer, rounded up. ETAs then use these values. The dashboard shows **Total Corpus Size (incl. Versions)** and an **Estimated Files (incl. Versions)** card. The site report and exported report add `Corpus Size (incl. Versions)` and `Estimated File Count (incl. Versions)` columns, while `Corpus Size` and `File Count` keep the active (current version) values. Site reports without these columns still upload: with versions ticked, the tool logs a warning and proceeds without versions.
 *   **Deep Scan (Toggle Shallow Scan OFF)**:
     *   Switch **Shallow Scan** **OFF** if you need folder depth analysis (`> depth limit 100`), shortcut counts, file size distribution buckets, Recycle Bin sizing, exact per-file Historical File Versions sizing, Encrypted File detection, or Depth Reports for Large Resources (`suggested_batches/depth_report.csv`).
+    *   **Scan for Encrypted Files (RMS/MIP)**: Because RMS/MIP encryption cannot be determined from item metadata alone, enabling this optional Deep Scan checkbox sends an HTTP range request (`Range: bytes=0-10239`) to Microsoft Graph and streams at most the first **10 KB (10,240 bytes)** of each file's content into local memory to inspect binary encryption headers. Those bytes are discarded immediately after inspection and are never written to disk or transmitted externally. Starting a live scan with this option enabled displays a mandatory **Data Access & Performance Consent** prompt and proceeds only if you explicitly consent.
     *   **Recommended Workflow**: Run **Shallow Scan** first across your tenant. If any sites, Subsites, or Document Libraries exceed 500k items, Shallow Scan automatically generates a `suggested_batches/DeepScanRecommended.csv` file in the output folder—you can then switch **Shallow Scan** OFF and upload `DeepScanRecommended.csv` to run a Deep Scan only on those large sites.
 *   **Site Types to Scan**:
     *   **Include Personal Sites (OneDrive)**: Scans Personal / OneDrive sites.
@@ -438,6 +479,7 @@ Once the scan completes, the tool creates a timestamped folder inside the per-us
 It contains:
 1.  **User Report (`user_report.csv`)**: A master list of all users, their item counts, and their suggested Batch (e.g., "Batch 1").
 2.  **Batch Files (`suggested batches/`)**: Individual CSV files (Batch1.csv, Batch2.csv) ready for use in migration tool. Headers are formatted as **Source Exchange Email**.
+3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written outside the CSVs so CSV schemas and re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`%LOCALAPPDATA%\MigrationPlanner\logs\exchange_<timestamp>.log` on Windows, `~/Library/Application Support/MigrationPlanner/logs/exchange_<timestamp>.log` on macOS, and `$XDG_DATA_HOME/MigrationPlanner/logs/` or `~/.local/share/MigrationPlanner/logs/exchange_<timestamp>.log` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
@@ -452,6 +494,7 @@ Once the scan completes, artifacts are saved under the per-user `MigrationPlanne
 1.  **Site Report (`site_report_<timestamp>.csv`)**: Site-by-site breakdown of subsites, Document Libraries (`DL Count` and `Failed DL Count` in Shallow Scan), lists, folders, files, corpus size, threshold count (`>500k`), and `Suggested Batch`.
 2.  **Suggested Batch Files (`suggested_batches/`)**: Individual batch CSV files (`Batch1.csv`, `Batch2.csv`, etc.) ready for migration planning.
 3.  **Sites for Deep Scan (`suggested_batches/DeepScanRecommended.csv`)** *(Shallow Scan, when entities >500k items are detected)*: A ready-to-upload `Entity` CSV containing the URLs of sites that exceeded the 500k item threshold so you can run a targeted Deep Scan on them.
+4.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs so `site_report` and `Entity` CSV re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/files_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions. You can export logs (with optional PII redaction) via **"Export logs"** or clear stored run logs with **"Clean Up Local Logs"**.
 
@@ -464,6 +507,7 @@ Once the scan completes, the tool creates a timestamped folder inside the per-us
 It contains:
 1.  **Teams Report (`teams_report_<timestamp>.csv`)**: Master list of analyzed Teams, IDs, channel counts, and assigned migration batch.
 2.  **Batch Files (`suggested teams batches/`)**: Individual CSV batch files formatted with the header **Source MicrosoftTeamsID**.
+3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/chat_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
@@ -474,6 +518,8 @@ You can also download the log file via **"Export logs"** (with optional PII reda
 ## Terms & Disclaimer
 
 *   **Estimates Only**: The estimations provided by this tool are calculated projections intended for preliminary planning only. Actual migration timelines (ETAs) and batch execution may vary based on network latencies, Microsoft/Google throttling policies, migration configurations, data complexity (e.g., large attachments) and the volume of delta migrations. These figures do not constitute a performance guarantee or a binding service level agreement (SLA).
-*   **Security**: This tool runs locally. No credentials or user data are sent to any external server other than the direct Microsoft Graph API calls required to fetch the counts. Log files generated by this script contain personally identifiable information and that you are solely responsible for securing your local environment and these files.
+*   **Security**: This tool runs locally. No credentials or user data are sent to any external server other than the direct Microsoft Graph and SharePoint API calls required for the scan. By default, only metadata and item counts are fetched. If you explicitly enable the optional **Scan for Encrypted Files (RMS/MIP)** setting in Files Deep Scan (and confirm the pre-scan consent prompt), the tool temporarily downloads up to the first **10 KB (10,240 bytes)** of each file into local memory to inspect encryption headers and immediately discards those bytes without writing them to disk. Log files generated by this script contain personally identifiable information and you are solely responsible for securing your local environment and these files.
 *   **License & Additional Terms**: Use of this tool is governed by the Apache 2.0 license.
+*   **Reporting Security Issues**: Report suspected vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Do not open public GitHub issues for security problems.
+*   **Contributions & Feedback**: This repository is a read-only mirror and does not accept pull requests. Please share bug reports and feature requests through GitHub Issues; see [docs/contributing.md](docs/contributing.md).
 *   This is not an officially supported Google product. This project is not eligible for the [Google Open Source Software Vulnerability Rewards Program](https://bughunters.google.com/open-source-security).
