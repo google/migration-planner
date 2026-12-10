@@ -289,7 +289,10 @@ class MigrationScanner:
                 value_10k[0].get("createdDateTime") if value_10k else None
             )
 
-            chan_url = f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
+            chan_url = (
+                f"{GRAPH_BASE_URL}/teams/{team_id}/channels/{channel_id}"
+                "?$select=id,createdDateTime"
+            )
             channel_data, _ = await self.client.get_with_retry_async(
                 session,
                 chan_url,
@@ -672,7 +675,7 @@ class MigrationScanner:
         batch_requests.append({
             "id": request_id,
             "method": "GET",
-            "url": f"/teams/{team_id}/channels",
+            "url": f"/teams/{team_id}/channels?$select=id,membershipType",
         })
       try:
         responses = self.client.execute_batch_request(
@@ -857,12 +860,12 @@ class MigrationScanner:
             {
                 "id": request_id_channels,
                 "method": "GET",
-                "url": f"/teams/{team_id}/channels",
+                "url": f"/teams/{team_id}/channels?$select=id,membershipType",
             },
             {
                 "id": request_id_members,
                 "method": "GET",
-                "url": f"/teams/{team_id}/members",
+                "url": f"/teams/{team_id}/members?$select=id",
             },
         ])
       try:

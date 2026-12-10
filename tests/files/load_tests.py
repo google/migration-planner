@@ -29,16 +29,22 @@ class TestFileEstimatorLoad(unittest.TestCase):
     
     @classmethod
     def setUpClass(cls):
-        cls.data_path = "tests/files/test_data/state.json"
-        
+        base_dir = os.path.normpath(os.path.realpath("tests/files/test_data"))
+        cls.data_path = os.path.join(base_dir, "state.json")
+
         # Support loading specific state files
         env_data_path = os.environ.get("TEST_DATA_PATH")
         if env_data_path:
-            cls.data_path = env_data_path
-            
+            candidate_path = os.path.normpath(os.path.realpath(env_data_path))
+            if not candidate_path.startswith(base_dir + os.sep):
+                raise ValueError(
+                    f"TEST_DATA_PATH must reside inside {base_dir}: {env_data_path}"
+                )
+            cls.data_path = candidate_path
+
         if not os.path.exists(cls.data_path):
             raise FileNotFoundError(f"Test data not found at {cls.data_path}. Please run data_state_creator.py first.")
-            
+
         with open(cls.data_path, "r") as f:
             cls.test_data = json.load(f)
             print(f"Loaded test data from {cls.data_path}")

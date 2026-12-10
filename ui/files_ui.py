@@ -13,6 +13,7 @@ import threading
 from util.monitoring import ResourceMonitor
 from estimators.factory import EstimatorFactory
 from util.enums import FailureType
+from util import csv_utils
 from util import local_storage
 from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
 from util import dependency_guard
@@ -1024,7 +1025,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if "Resource Count" in df_output.columns:
         df_output.drop(columns=["Resource Count"], inplace=True)
       
-      df_output.to_csv(report_path, index=False)
+      csv_utils.safe_to_csv(df_output, report_path, index=False)
       local_storage.restrict_file_permissions(report_path)
       
       batches_dir = local_storage.ensure_private_dir(
@@ -1035,7 +1036,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if "folderAmrBatchSplit" in file_metrics and file_metrics["folderAmrBatchSplit"]:
           amr_path = os.path.join(batches_dir, "depth_report.csv")
           amr_df = pd.DataFrame(file_metrics["folderAmrBatchSplit"])
-          amr_df.to_csv(amr_path, index=False)
+          csv_utils.safe_to_csv(amr_df, amr_path, index=False)
           local_storage.restrict_file_permissions(amr_path)
           self.log_msg(f"Depth report exported to: {amr_path}")
       
@@ -1056,7 +1057,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           batch_export = _build_entity_export(batch_data)
           safe_name = batch.replace(" ", "")
           batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-          batch_export.to_csv(batch_path, index=False)
+          csv_utils.safe_to_csv(batch_export, batch_path, index=False)
           local_storage.restrict_file_permissions(batch_path)
 
       # Sites with >500k-item entities are planned into regular batches above and
@@ -1066,7 +1067,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         deep_scan_path = os.path.join(
             batches_dir, shallow_ui_helpers.DEEP_SCAN_RECOMMENDED_FILENAME
         )
-        _build_entity_export(df_output[deep_scan_mask]).to_csv(deep_scan_path, index=False)
+        csv_utils.safe_to_csv(
+            _build_entity_export(df_output[deep_scan_mask]),
+            deep_scan_path,
+            index=False,
+        )
         local_storage.restrict_file_permissions(deep_scan_path)
         self.log_msg(f"Deep Scan recommended sites exported to: {deep_scan_path}")
 
@@ -1114,8 +1119,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
+    self._clear_log_footer_controls()
 
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
@@ -1127,20 +1131,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-    self.btn_export_logs = ctk.CTkButton(
-        self.footer,
-        text="Export logs",
-        command=self.export_logs,
-        fg_color=COLOR_TONAL_BG,
-        text_color=COLOR_TONAL_TEXT,
-        hover_color=COLOR_TONAL_HOVER,
-        border_width=0,
-        font=FONT_BODY_BOLD,
-        width=120,
-        height=40,
-        corner_radius=20,
-    )
-    self.btn_export_logs.pack(side="right", pady=15)
+    self._mount_export_log_controls()
 
   def stop_scan_logic(self):
     self.btn_action_primary.configure(state="disabled", text="Stopping scan...")
@@ -1664,8 +1655,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -1677,20 +1667,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -1874,7 +1851,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       return
         
     with open(f, "w", newline="", encoding="utf-8") as csvfile:
-      writer = csv.writer(csvfile)
+      writer = csv_utils.SafeCsvWriter(csv.writer(csvfile))
       
       # Section 1: Summary Metrics
       writer.writerow(["Summary Metrics", "Value"])

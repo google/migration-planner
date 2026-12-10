@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
+from util import redactor
 from util.files_shallow.cert_token_manager import CertTokenManager
 
 
@@ -136,13 +137,15 @@ class SpRestConnector:
 
         elif resp.status_code == 403:
           raise PermissionError(
-              f"Access to site {base_url} failed with HTTP 403 Forbidden: {resp.text}"
+              f"Access to site {base_url} failed with HTTP 403 Forbidden: "
+              f"{redactor.format_http_error(resp)}"
           )
 
         elif resp.status_code == 429:
           if current_try >= self.max_retries:
             raise RuntimeError(
-                f"SharePoint REST 429 throttled on {base_url} after {self.max_retries} attempts: {resp.text}"
+                f"SharePoint REST 429 throttled on {base_url} after "
+                f"{self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           try:
             wait_sec = int(float(resp.headers.get("Retry-After", 5)))
@@ -168,7 +171,8 @@ class SpRestConnector:
               or "runtime error" in resp_text_lower
           ):
             raise PermissionError(
-                f"SharePoint REST 401 Unauthorized on {base_url} after {self.max_retries} attempts: {resp.text}"
+                f"SharePoint REST 401 Unauthorized on {base_url} after "
+                f"{self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           logger(f"SharePoint REST 401 on {base_url}. Refreshing cert token...")
           self.cert_token_manager.refresh_token_data(token_data, logger)
@@ -179,7 +183,7 @@ class SpRestConnector:
           if current_try >= self.max_retries:
             raise RuntimeError(
                 f"SharePoint REST server error HTTP {resp.status_code} on {base_url} "
-                f"after {self.max_retries} attempts: {resp.text}"
+                f"after {self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           wait_sec = min(float(self.backoff ** (current_try - 1)), 8.0)
           logger(
@@ -193,7 +197,7 @@ class SpRestConnector:
         else:
           raise RuntimeError(
               f"SharePoint REST request failed for {base_url} with HTTP "
-              f"{resp.status_code}: {resp.text}"
+              f"{resp.status_code}: {redactor.format_http_error(resp)}"
           )
     finally:
       self.cert_token_manager.return_token_slot(domain, token_data)

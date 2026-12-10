@@ -465,9 +465,9 @@ It contains:
 2.  **Batch Files (`suggested batches/`)**: Individual CSV files (Batch1.csv, Batch2.csv) ready for use in migration tool. Headers are formatted as **Source Exchange Email**.
 3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written outside the CSVs so CSV schemas and re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
-Execution logs are written live to `/logs/exchange_<timestamp>.log`, with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
+Execution logs are written live to the per-user application data directory (`%LOCALAPPDATA%\MigrationPlanner\logs\exchange_<timestamp>.log` on Windows, `~/Library/Application Support/MigrationPlanner/logs/exchange_<timestamp>.log` on macOS, and `$XDG_DATA_HOME/MigrationPlanner/logs/` or `~/.local/share/MigrationPlanner/logs/exchange_<timestamp>.log` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
-You can also download just the log file via the **"Export logs"** button or the user report via the **"Export full report"** button and save them in a custom location on your system.
+You can also download the log file via **"Export logs"** (with the optional **"Redact PII on export"** toggle), save the user report via **"Export full report"**, or remove stored run logs using **"Clean Up Local Logs"** from the start view.
 
 ---
 
@@ -480,7 +480,7 @@ Once the scan completes, artifacts are saved under the per-user `MigrationPlanne
 3.  **Sites for Deep Scan (`suggested_batches/DeepScanRecommended.csv`)** *(Shallow Scan, when entities >500k items are detected)*: A ready-to-upload `Entity` CSV containing the URLs of sites that exceeded the 500k item threshold so you can run a targeted Deep Scan on them.
 4.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs so `site_report` and `Entity` CSV re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
-Execution logs are written live to `/logs/files_<timestamp>.log`, with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
+Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/files_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions. You can export logs (with optional PII redaction) via **"Export logs"** or clear stored run logs with **"Clean Up Local Logs"**.
 
 ---
 
@@ -493,9 +493,9 @@ It contains:
 2.  **Batch Files (`suggested teams batches/`)**: Individual CSV batch files formatted with the header **Source MicrosoftTeamsID**.
 3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs; intended as an informational support signal, not cryptographic proof.
 
-Execution logs are written live to `/logs/chat_<timestamp>.log`, with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
+Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/chat_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
-You can also download just the log file via the **"Export logs"** button or the full report via the **"Export full report"** button and save them in a custom location on your system.
+You can also download the log file via **"Export logs"** (with optional PII redaction), save the full report via **"Export full report"**, or clear stored run logs with **"Clean Up Local Logs"**.
 
 ---
 
