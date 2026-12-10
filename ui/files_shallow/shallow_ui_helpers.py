@@ -783,6 +783,18 @@ def _generate_app_certificate(tool, tenant_id: str, client_id: str, ctk):
   return loaded
 
 
+def _log_legacy_reminder(tool, legacy) -> None:
+  """Logs the thumbprint of a certificate created by an earlier version."""
+  if legacy is None or legacy.info is None:
+    return
+  tool.log_msg(
+      "[REMINDER] A certificate created by an earlier version (thumbprint"
+      f" {legacy.info.sha1_thumbprint}) was found in the project folder. It"
+      " is removed after the certificate check succeeds; also delete it from"
+      " Microsoft Entra ID if it is still listed there."
+  )
+
+
 def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
   """Returns a ready certificate for one app, or None if the user cancels."""
   label = _app_label(client_id)
@@ -796,6 +808,13 @@ def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
         parent=tool,
     )
     return None
+
+  # A folder left by an earlier version is removed once the check succeeds.
+  legacy = cert_auth.find_legacy_certificate(tenant_id, client_id)
+  if legacy is not None:
+    pending = _tool_attr(tool, "pending_legacy_certificates")
+    if isinstance(pending, list):
+      pending.append(legacy)
 
   previous = status.info
   reason = "replacement"
@@ -812,21 +831,15 @@ def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
             f" {loaded.info.sha1_thumbprint}, expires"
             f" {_format_date(loaded.info.not_valid_after)})."
         )
+        _log_legacy_reminder(tool, legacy)
         return loaded
       previous = loaded.info
       reason = "renewal"
   elif status.state is cert_auth.CertificateState.EXPIRED:
     reason = "renewal"
   elif status.state is cert_auth.CertificateState.MISSING:
-    previous = None
-    reason = "new"
-    legacy = cert_auth.find_legacy_certificate(tenant_id, client_id)
-    if legacy is not None:
-      previous = legacy.info
-      reason = "legacy"
-      pending = _tool_attr(tool, "pending_legacy_certificates")
-      if isinstance(pending, list):
-        pending.append(legacy)
+    previous = legacy.info if legacy is not None else None
+    reason = "legacy" if legacy is not None else "new"
 
   loaded = _generate_app_certificate(tool, tenant_id, client_id, ctk)
   if loaded is None:
@@ -839,6 +852,8 @@ def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
       f"Certificate upload confirmed for {label} (thumbprint"
       f" {loaded.info.sha1_thumbprint})."
   )
+  if reason != "legacy":
+    _log_legacy_reminder(tool, legacy)
   return loaded
 
 

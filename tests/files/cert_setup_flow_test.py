@@ -145,6 +145,22 @@ class CertificateSetupFlowTest(CertAuthTestBase):
     helpers._remove_pending_legacy_certificates(self.tool)
     self.assertFalse(legacy_dir.exists())
 
+  def test_legacy_folder_is_removed_when_new_certificate_already_exists(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT)
+    legacy_dir = self.root / "project" / "certificate" / f"{TENANT}_{CLIENT}"
+    legacy_dir.mkdir(parents=True)
+    _, legacy_cert = _make_certificate(2048, 730)
+    (legacy_dir / "certificate.pem").write_bytes(
+        legacy_cert.public_bytes(serialization.Encoding.PEM)
+    )
+    self.assertTrue(self._ensure())
+    self.modal.assert_not_called()
+    logged = " ".join(str(call.args[0]) for call in self.tool.log_msg.call_args_list)
+    self.assertIn(legacy_cert.fingerprint(hashes.SHA1()).hex().upper(), logged)
+    helpers._remove_pending_legacy_certificates(self.tool)
+    self.assertFalse(legacy_dir.exists())
+
   def test_renewal_window_offers_replacement(self):
     self.use_keyring()
     issued = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
