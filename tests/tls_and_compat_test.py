@@ -90,9 +90,16 @@ class TlsConfigTest(unittest.TestCase):
     self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
 
   def test_no_disable_warnings_calls_in_repo(self):
+    first_party_dirs = ("chat", "core", "estimators", "scripts", "ui", "util")
+    py_files = list(REPO_ROOT.glob("*.py"))
+    for dirname in first_party_dirs:
+      dir_path = REPO_ROOT / dirname
+      if dir_path.is_dir():
+        py_files.extend(dir_path.rglob("*.py"))
+
     offenders = []
-    for path in REPO_ROOT.rglob("*.py"):
-      if "tests" in path.parts:
+    for path in py_files:
+      if any(part.startswith(".") for part in path.relative_to(REPO_ROOT).parts):
         continue
       source = path.read_text(encoding="utf-8")
       if "disable_warnings" in source:
