@@ -20,6 +20,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from util import file_security
 from util import local_storage
 
 
@@ -79,26 +80,30 @@ class LocalStorageTest(unittest.TestCase):
       with self.assertRaises(ValueError):
         local_storage.ensure_private_dir(symlink_dir)
 
-  def test_windows_acl_invokes_icacls_without_shell(self):
-    with tempfile.TemporaryDirectory() as tmpdir:
-      file_path = os.path.join(tmpdir, "report.csv")
-      with open(file_path, "w", encoding="utf-8") as f:
-        f.write("data")
+  def test_permission_helpers_are_shared_with_file_security(self):
+    # Windows ACL behaviour is covered in tests/util/file_security_test.py.
+    self.assertIs(
+        local_storage.ensure_private_dir, file_security.ensure_private_dir
+    )
+    self.assertIs(
+        local_storage.restrict_file_permissions,
+        file_security.restrict_file_permissions,
+    )
 
-      completed = mock.Mock(returncode=0, stdout="", stderr="")
-      with mock.patch.object(local_storage.os, "name", "nt"), mock.patch.dict(
-          os.environ, {"USERNAME": "testuser"}
-      ), mock.patch.object(
-          local_storage.subprocess, "run", return_value=completed
-      ) as mock_run:
-        local_storage.restrict_file_permissions(file_path)
-        mock_run.assert_called_once_with(
-            ["icacls", file_path, "/inheritance:r", "/grant:r", "testuser:F"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
+  def test_get_certificates_dir_is_owner_only_child_of_app_data(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      app_dir = os.path.join(tmpdir, local_storage.APP_DATA_DIR_NAME)
+      with mock.patch.object(
+          local_storage, "get_app_data_dir", return_value=app_dir
+      ):
+        cert_dir = local_storage.get_certificates_dir()
+      self.assertEqual(
+          cert_dir,
+          os.path.join(app_dir, local_storage.CERTIFICATES_DIR_NAME),
+      )
+      self.assertTrue(os.path.isdir(cert_dir))
+      if os.name == "posix":
+        self.assertEqual(stat.S_IMODE(os.stat(cert_dir).st_mode), 0o700)
 
   def test_get_app_data_dir_respects_xdg_within_home_and_rejects_outside(self):
     with tempfile.TemporaryDirectory() as tmpdir:
