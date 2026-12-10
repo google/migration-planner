@@ -5,13 +5,11 @@ import itertools
 import json
 import os
 import random
-import ssl
 import time
 import traceback
 import typing
 
 import aiohttp
-import certifi
 from chat.scanner import MigrationScanner
 import pandas as pd
 import requests
@@ -20,6 +18,7 @@ from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
 from util.rate_limiter import HybridLimiter
 import util.state_registry
+from util.tls import create_ssl_context
 
 
 class ChatScannerService:
@@ -29,14 +28,12 @@ class ChatScannerService:
       self,
       client: GraphBatchClient,
       metrics: util.state_registry.MetricsRegistry,
-      audit_logger: util.state_registry.AuditLogger,
       stop_event: typing.Any,
       log_func: typing.Callable[[str], None],
       ui_callback: typing.Callable[..., None],
   ) -> None:
     self.client = client
     self.metrics = metrics
-    self.audit_logger = audit_logger
     self.stop_event = stop_event
     self.log_func = log_func
     self.ui_callback = ui_callback
@@ -211,7 +208,7 @@ class ChatScannerService:
 
     session_token_data = auth.get_valid_token_slot()
     try:
-      ssl_context = ssl.create_default_context(cafile=certifi.where())
+      ssl_context = create_ssl_context()
       connector = aiohttp.TCPConnector(
           limit=100, keepalive_timeout=30, ssl=ssl_context
       )
@@ -267,7 +264,6 @@ class ChatScannerService:
     scanner = MigrationScanner(
         client=self.client,
         metrics=self.metrics,
-        audit_logger=self.audit_logger,
         default_limiter=self.default_limiter,
         chat_limiter=self.chat_limiter,
         chat_batch_limiter=self.chat_batch_limiter,

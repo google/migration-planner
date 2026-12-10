@@ -26,8 +26,10 @@ from util.connectors import UrlInvoker
 from util.enums import FailureType
 from util import local_storage
 from util.monitoring import ResourceMonitor
+from util.scope_validator import TEARDOWN_REMINDER
 from util.utils import ScanConfig
 from util.constants import *
+from util import legacy_cleanup
 from util import run_logger
 
 class ChatMigrationEstimatorTool(ctk.CTk):
@@ -54,6 +56,20 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.setup_variables()
     self.create_widgets()
     self.after(100, self.process_log_queue)
+    self.after(0, self._cleanup_legacy_artifacts)
+
+  def _cleanup_legacy_artifacts(self):
+    """Removes legacy local Chat cache and audit files from older versions."""
+    removed = legacy_cleanup.cleanup_legacy_chat_artifacts()
+    if removed:
+      removed_list = "\n".join(f"- {path}" for path in removed)
+      messagebox.showinfo(
+          "Legacy Cache Removed",
+          "Legacy local cache files from an older version were removed so "
+          "each scan starts cleanly from live tenant data:\n\n"
+          f"{removed_list}",
+          parent=self,
+      )
 
   def report_callback_exception(self, exc, val, tb):
     """Logs uncaught Tk callback exceptions, which bypass sys.excepthook."""
@@ -1761,19 +1777,43 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         raise Exception(
             "Missing Credentials for Delta Scan (CSV missing some columns)."
         )
-    # Determine scopes based on what is missing
+    # Determine scopes based on estimation mode
+    if getattr(config, "mode", "sampling") == "heuristics":
+      required_scopes = ["Reports.Read.All"]
+      allowed_scopes = {"Reports.Read.All"}
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=required_scopes,
+          allowed_scopes=allowed_scopes,
+      )
+      self.log_msg(
+          "Heuristics mode active: skipping Graph user discovery "
+          "(only Reports.Read.All is required)."
+      )
+      self.ui_update(
+          "user_discovery",
+          status="Skipped (Heuristics)",
+          count=0,
+          user_count=0,
+      )
+      return [], existing_data
+
     required_scopes = [
-        "User.Read.All", 
-        "Reports.Read.All", 
-        "Chat.Read.All", 
+        "User.Read.All",
+        "Reports.Read.All",
+        "Chat.Read.All",
         "ChannelMessage.Read.All",
         "ChannelSettings.Read.All",
         "TeamMember.Read.All",
         "Group.Read.All",
-        "TeamsActivity.Read.All",
     ]
+    allowed_scopes = set(required_scopes)
 
-    manager.authenticate_all(None, required_scopes=required_scopes)
+    manager.authenticate_all(
+        self.log_msg,
+        required_scopes=required_scopes,
+        allowed_scopes=allowed_scopes,
+    )
 
     self.ui_update("user_discovery", status="Fetching...", count=0)
 
@@ -2009,6 +2049,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
           "total_items": res.get("channel_messages", 0) + res.get("private_chat_messages", 0),
       })
 
+    self.log_msg(TEARDOWN_REMINDER)
     self.ui_update("phase_status", source="plan_generation", status="complete")
     time.sleep(2)
     self.ui_update("complete", data=result_data)
