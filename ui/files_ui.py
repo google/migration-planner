@@ -2289,9 +2289,6 @@ if __name__ == "__main__":
   from util.tls import configure_os_truststore
 
   configure_os_truststore()
-  import urllib3
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
   # Configure High DPI scaling if necessary (Windows)
   try:

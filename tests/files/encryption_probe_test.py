@@ -12,6 +12,7 @@ from estimators.file_estimator import (
 from ui import files_ui
 from ui import utils as ui_utils
 from util import file_encryption_detector
+from util.scope_validator import ScopeRequirement
 from util.thread_safe_ds import AtomicInt, ThreadSafeMap
 
 
@@ -340,6 +341,9 @@ class EncryptedScanConsentUiTest(unittest.TestCase):
     tool.create_progress_row = mock.MagicMock()
     tool.show_progress_view = mock.MagicMock()
     tool.execute_migration_scan = mock.MagicMock()
+    # start_scan() reads this flag with getattr(); the tool is built without
+    # Tk initialisation, so the attribute has to exist on the instance.
+    tool.skipped_actual_scan = False
     return tool
 
   def test_declining_consent_aborts_scan(self):
@@ -441,26 +445,52 @@ class EncryptedScanConsentUiTest(unittest.TestCase):
       self.assertIn("disk", lower)
 
   def test_live_scan_auth_does_not_require_files_read_all(self):
-    tool = self._make_dummy_tool(shallow_scan=False, scan_encrypted_files=True)
-    del tool.execute_migration_scan
-    tool.log_msg = mock.MagicMock()
-    tool.ui_update = mock.MagicMock()
-    tool.handle_scan_error = mock.MagicMock()
-    tool.after = mock.MagicMock()
+    # Tenant-wide scans need Sites.Read.All; CSV-scoped scans prefer the
+    # narrower Sites.Selected. Neither requires or allows Files.Read.All.
+    cases = (
+        (None, ["Sites.Read.All"]),
+        (
+            "entities.csv",
+            [ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))],
+        ),
+    )
+    for csv_path, expected_scopes in cases:
+      with self.subTest(csv_path=csv_path):
+        tool = self._make_dummy_tool(shallow_scan=False, scan_encrypted_files=True)
+        del tool.execute_migration_scan
+        tool.log_msg = mock.MagicMock()
+        tool.ui_update = mock.MagicMock()
+        tool.handle_scan_error = mock.MagicMock()
+        tool.after = mock.MagicMock()
 
-    fake_manager = mock.MagicMock()
-    fake_manager.authenticate_all.side_effect = RuntimeError("stop-after-auth")
-    fake_factory = mock.MagicMock()
-    fake_factory.get_manager.return_value = fake_manager
+        fake_manager = mock.MagicMock()
+        fake_manager.authenticate_all.side_effect = RuntimeError("stop-after-auth")
+        fake_factory = mock.MagicMock()
+        fake_factory.get_manager.return_value = fake_manager
+        config = mock.MagicMock()
+        config.csv_path = csv_path
 
-    with mock.patch.object(files_ui, "ResourceMonitor"), \
-         mock.patch.object(files_ui, "EstimatorFactory", return_value=fake_factory):
-      tool.execute_migration_scan(mock.MagicMock())
+        with mock.patch.object(files_ui, "ResourceMonitor"), \
+             mock.patch.object(files_ui, "EstimatorFactory", return_value=fake_factory):
+          tool.execute_migration_scan(config)
 
-    fake_manager.authenticate_all.assert_called_once()
-    scopes = fake_manager.authenticate_all.call_args.kwargs["required_scopes"]
-    self.assertEqual(scopes, ["Sites.Read.All", "LicenseAssignment.Read.All"])
-    self.assertNotIn("Files.Read.All", scopes)
+        fake_manager.authenticate_all.assert_called_once()
+        auth_kwargs = fake_manager.authenticate_all.call_args.kwargs
+        self.assertEqual(auth_kwargs["required_scopes"], expected_scopes)
+        self.assertEqual(
+            auth_kwargs["allowed_scopes"],
+            {"Sites.Read.All", "Sites.Selected", "LicenseAssignment.Read.All"},
+        )
+
+        required_names = set()
+        for scope in auth_kwargs["required_scopes"]:
+          if isinstance(scope, ScopeRequirement):
+            required_names.add(scope.preferred)
+            required_names.update(scope.alternatives)
+          else:
+            required_names.add(scope)
+        self.assertNotIn("Files.Read.All", required_names)
+        self.assertNotIn("Files.Read.All", auth_kwargs["allowed_scopes"])
 
 
 class _FakeWidget:

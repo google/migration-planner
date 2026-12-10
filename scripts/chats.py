@@ -1,20 +1,17 @@
-from util.tls import configure_os_truststore
-
-configure_os_truststore()
-
-from ui.chats_ui import ChatMigrationEstimatorTool
 from util import dependency_guard
 
 
 def main():
   """Application entry point."""
+  # Runs first: util.dependency_guard uses only the standard library, so the
+  # lockfile check finishes before any third-party package is imported.
   dependency_guard.run_startup_check()
 
-  from ui.chats_ui import ChatMigrationEstimatorTool
-  import urllib3
+  from util.tls import configure_os_truststore
 
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+  configure_os_truststore()
+
+  from ui.chats_ui import ChatMigrationEstimatorTool
 
   # Configure High DPI scaling if necessary (Windows)
   try:
