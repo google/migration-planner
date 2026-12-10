@@ -29,7 +29,8 @@ import requests
 
 from core import cert_auth
 from util.auth_manager import TokenManager
-from util.constants import THROTTLING_STATUS_CODES, TOKEN_URL_TEMPLATE
+from util.cloud_environment import get_cloud_profile
+from util.constants import THROTTLING_STATUS_CODES
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ class CertTokenManager(TokenManager):
     if not cert_info:
       raise ValueError(f"Certificate not loaded for client_id {client_id[:5]}")
 
-    token_url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    token_url = get_cloud_profile().token_url_template.format(self.tenant_id)
     now = int(time.time())
     thumbprint_bytes = bytes.fromhex(cert_info["thumbprint"])
     x5t = (
@@ -163,7 +164,7 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
   ) -> Dict[str, Any]:
     """Acquires an OAuth2 access token for a specific SharePoint domain."""
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    url = get_cloud_profile().token_url_template.format(self.tenant_id)
     assertion = self._create_client_assertion(client_id)
     scope = f"https://{sharepoint_domain}/.default"
     data = {
