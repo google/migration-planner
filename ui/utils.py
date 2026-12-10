@@ -1,4 +1,11 @@
 import tkinter as tk
+from datetime import datetime
+import threading
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from util import run_logger
 from util.constants import *
 
 
@@ -512,3 +519,119 @@ def build_large_resource_limit_input(self, ctk, min_val=2, max_val=10, increment
       font=FONT_BODY_SMALL,
       text_color=COLOR_TEXT_SUB,
   ).pack(anchor="w", padx=20, pady=(0, 15))
+
+
+class LogControlsMixin:
+  """Shared footer log export, PII-redaction toggle, and cleanup controls."""
+
+  def _init_log_controls_state(self):
+    self.redact_pii_on_export = ctk.BooleanVar(value=True)
+
+  def _clear_log_footer_controls(self):
+    for attr in ("btn_export_logs", "chk_redact_pii", "btn_cleanup_data"):
+      widget = getattr(self, attr, None)
+      if widget is not None:
+        widget.destroy()
+        setattr(self, attr, None)
+
+  def _mount_export_log_controls(self):
+    if not hasattr(self, "redact_pii_on_export"):
+      self._init_log_controls_state()
+
+    self.btn_export_logs = ctk.CTkButton(
+        self.footer,
+        text="Export logs",
+        command=self.export_logs,
+        fg_color=COLOR_TONAL_BG,
+        text_color=COLOR_TONAL_TEXT,
+        hover_color=COLOR_TONAL_HOVER,
+        border_width=0,
+        font=FONT_BODY_BOLD,
+        width=120,
+        height=40,
+        corner_radius=20,
+    )
+    self.btn_export_logs.pack(side="right", pady=15)
+
+    self.chk_redact_pii = ctk.CTkCheckBox(
+        self.footer,
+        text="Redact PII on export",
+        variable=self.redact_pii_on_export,
+        corner_radius=4,
+        fg_color=COLOR_PRIMARY,
+        border_color=COLOR_TEXT_SUB,
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_TEXT_SUB,
+    )
+    self.chk_redact_pii.pack(side="right", padx=(0, 12), pady=15)
+
+  def _mount_cleanup_button(self):
+    self.btn_cleanup_data = ctk.CTkButton(
+        self.footer,
+        text="Clean Up Local Logs",
+        command=self.cleanup_local_data,
+        fg_color="transparent",
+        border_width=1,
+        border_color=COLOR_OUTLINE,
+        text_color=COLOR_PRIMARY,
+        hover_color=COLOR_SECONDARY_HOVER,
+        font=FONT_BODY_MEDIUM,
+        width=180,
+        height=36,
+        corner_radius=18,
+    )
+    self.btn_cleanup_data.pack(side="left", padx=(25, 0), pady=15)
+
+  def cleanup_local_data(self):
+    """Deletes local run logs after confirmation."""
+    confirmed = messagebox.askyesno(
+        title="Clean Up Local Logs",
+        message=(
+            "Remove local run log files?\n"
+            "Exported CSV reports and SharePoint authentication certificates "
+            "will not be deleted."
+        ),
+        parent=self,
+    )
+    if not confirmed:
+      return
+    try:
+      counts = run_logger.cleanup_local_data()
+      messagebox.showinfo(
+          title="Cleanup Complete",
+          message=f"Removed {counts['log_files']} local log file(s).",
+          parent=self,
+      )
+    except Exception as e:
+      messagebox.showerror(
+          title="Cleanup Failed",
+          message=f"Could not clean up local data: {e}",
+          parent=self,
+      )
+
+  def export_logs(self):
+    """Exports logs accumulated so far asynchronously and non-disruptively."""
+    try:
+      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+      f = filedialog.asksaveasfilename(
+          parent=self,
+          initialfile=f"logs_{ts}.log",
+          defaultextension=".log",
+          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
+      )
+      if not f:
+        return
+
+      redact_var = getattr(self, "redact_pii_on_export", None)
+      redact_pii = True if redact_var is None else bool(redact_var.get())
+
+      # Logs are flushed to the live run file per line; copy it off the UI thread.
+      def _write_logs_to_disk():
+        try:
+          run_logger.export_to(f, redact_pii=redact_pii)
+        except Exception as e:
+          self.log_msg(f"Failed to export logs to {f}: {e}")
+
+      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
+    except Exception as e:
+      self.log_msg(f"Error initiating log export: {e}")

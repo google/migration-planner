@@ -26,10 +26,11 @@ from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
 from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculate_batch_duration
 from util.enums import FailureType
+from util import csv_utils
 from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
 from util import run_logger
 
-class MigrationEstimatorTool(ctk.CTk):
+class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
   """Main Application Class for Migration Planner."""
 
   def __init__(self):
@@ -83,6 +84,7 @@ class MigrationEstimatorTool(ctk.CTk):
     self.eta_max_batches = ctk.IntVar(value=50)
     self.parallel_batches = ctk.IntVar(value=10)
     self.scan_result_csv_path = ctk.StringVar()
+    self._init_log_controls_state()
     self.id_to_display_name = {}
 
   def create_widgets(self):
@@ -339,10 +341,10 @@ class MigrationEstimatorTool(ctk.CTk):
     self.build_config_view()
     self.view_config.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
+    self._clear_log_footer_controls()
 
     self.btn_action_secondary.pack_forget()
+    self._mount_cleanup_button()
     self.btn_action_primary.configure(
         text="Get migration estimates",
         command=self.start_scan,
@@ -358,6 +360,7 @@ class MigrationEstimatorTool(ctk.CTk):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
         text="Stop scan",
@@ -367,6 +370,7 @@ class MigrationEstimatorTool(ctk.CTk):
         width=180,
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
+    self._mount_export_log_controls()
 
   def show_results_content(self, data):
     try:
@@ -519,8 +523,7 @@ class MigrationEstimatorTool(ctk.CTk):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -532,20 +535,7 @@ class MigrationEstimatorTool(ctk.CTk):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -555,7 +545,7 @@ class MigrationEstimatorTool(ctk.CTk):
       self.selected_page_size = "50"
       self.render_paginated_view(0)
     except Exception as e:
-      print(f"ERROR in show_results_content: {e}")
+      run_logger.log_exception("Error in show_results_content", (type(e), e, e.__traceback__))
       for w in self.view_results.winfo_children():
         w.destroy()
       ctk.CTkLabel(
@@ -897,7 +887,7 @@ class MigrationEstimatorTool(ctk.CTk):
       except:
         pass
     except Exception as e:
-      print(f"ERROR in render_paginated_view: {e}")
+      run_logger.log_exception("Error in render_paginated_view", (type(e), e, e.__traceback__))
       ctk.CTkLabel(
           self.paginated_frame,
           text=f"Error rendering batch details: {e}",
@@ -1180,35 +1170,11 @@ class MigrationEstimatorTool(ctk.CTk):
         initialfile=f"migration_report_{ts}.csv", defaultextension=".csv"
     )
     if f and "df" in data:
-      data["df"].to_csv(f, index=False)
+      csv_utils.safe_to_csv(data["df"], f, index=False)
 
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
       self.export_report(self.last_scan_data)
-
-  def export_logs(self):
-    """Exports logs accumulated so far asynchronously and non-disruptively."""
-    try:
-      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      f = filedialog.asksaveasfilename(
-          parent=self,
-          initialfile=f"logs_{ts}.log",
-          defaultextension=".log",
-          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
-      )
-      if not f:
-        return
-
-      # Logs are flushed to the live run file per line; copy it off the UI thread.
-      def _write_logs_to_disk():
-        try:
-          run_logger.export_to(f)
-        except Exception as e:
-          self.log_msg(f"Failed to export logs to {f}: {e}")
-
-      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
-    except Exception as e:
-      self.log_msg(f"Error initiating log export: {e}")
 
   # ==========================
   # LOGIC & EXECUTION
@@ -1518,7 +1484,7 @@ class MigrationEstimatorTool(ctk.CTk):
 
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
-      print(f"Process failed: {e}")
+      run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
@@ -2585,7 +2551,7 @@ class MigrationEstimatorTool(ctk.CTk):
 
     report_path = os.path.join(output_dir, f"user_report_{ts}.csv")
 
-    df_output.to_csv(report_path, index=False)
+    csv_utils.safe_to_csv(df_output, report_path, index=False)
     local_storage.restrict_file_permissions(report_path)
 
     batches_dir = local_storage.ensure_private_dir(
@@ -2602,7 +2568,7 @@ class MigrationEstimatorTool(ctk.CTk):
       )
       safe_name = batch.replace(" ", "")
       batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-      batch_export.to_csv(batch_path, index=False)
+      csv_utils.safe_to_csv(batch_export, batch_path, index=False)
       local_storage.restrict_file_permissions(batch_path)
 
     result_data = {
@@ -3142,106 +3108,15 @@ class MigrationEstimatorTool(ctk.CTk):
     return users
 
   def _resolve_from_csv(self, manager, emails, url = None, entity_label = "user"):
-    if not emails:
-      return []
-    resolved = []
-    custom_url_provided = url is not None
-    if not custom_url_provided:
-      url = ("{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-              " '{cln}'&$select=id,userPrincipalName"
-            )
-
-    def resolve_one(email):
-      # Returns (match, errors). errors is None if the entry was not
-      # attempted because the scan was stopped.
-      if self.stop_scan_event.is_set():
-        return None, None
-      errors = []
-      token_data = manager.get_valid_token_slot(self.log_msg)
-      t = token_data["token"]
-      s = manager.get_session()
-      h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
-      try:
-        # Escape single quotes for OData, then URL-encode the value so
-        # characters like '#' (e.g. guest '#EXT#' UPNs) and '+' are sent
-        # to Graph intact instead of being treated as URL syntax.
-        cln = urllib.parse.quote(email.replace("'", "''"), safe="")
-        if custom_url_provided:
-          target_urls = [url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)]
-        else:
-          target_urls = [
-              f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName"
-          ]
-        for u in target_urls:
-          lookup_error = None
-          for attempt in range(3):
-            if self.stop_scan_event.is_set():
-              return None, None
-            try:
-              r = s.get(u, headers=h, timeout=60)
-              if r.status_code in (429, 503):
-                lookup_error = f"HTTP {r.status_code} after 3 attempts"
-                time.sleep(1 << attempt)
-                continue
-              if r.status_code == 200 and r.json().get("value"):
-                return r.json()["value"][0], errors
-              if r.status_code == 200:
-                lookup_error = None
-              else:
-                lookup_error = f"HTTP {r.status_code}: {r.text}"
-              break
-            except Exception as error:
-              lookup_error = f"{type(error).__name__}: {error}"
-              if attempt < 2:
-                time.sleep(1 << attempt)
-          if lookup_error:
-            errors.append(f"{u} -> {lookup_error}")
-      except Exception as error:
-        errors.append(f"{type(error).__name__}: {error}")
-      finally:
-        manager.return_token_slot(token_data)
-      return None, errors
-
-    processed_count = 0
-    not_attempted_count = 0
-    with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-      futures = {exc.submit(resolve_one, e): e for e in emails}
-      for f in as_completed(futures):
-        if self.stop_scan_event.is_set():
-          break
-        email = futures[f]
-        processed_count += 1
-        try:
-          res, errors = f.result()
-        except Exception as error:
-          res, errors = None, [f"{type(error).__name__}: {error}"]
-        if res:
-          resolved.append(res)
-          self.ui_update(
-              "user_discovery", count=len(resolved), status="Resolving CSV..."
-          )
-        elif errors is None:
-          not_attempted_count += 1
-        elif errors:
-          self.log_msg(
-              f"[ERROR] Could not resolve {entity_label} '{email}'. Skipped."
-              f" Errors: {' | '.join(errors)}"
-          )
-        else:
-          self.log_msg(
-              f"[WARNING] {entity_label.capitalize()} '{email}' was not found"
-              " in the tenant. Skipped."
-          )
-
-    not_attempted_count += len(emails) - processed_count
-    if not_attempted_count:
-      self.log_msg(
-          f"[WARNING] Scan stopped: {not_attempted_count} {entity_label}(s)"
-          " from the CSV were not resolved."
-      )
-    return resolved
+    return csv_utils.resolve_users_from_csv(
+        manager,
+        emails,
+        stop_event=self.stop_scan_event,
+        log_func=self.log_msg,
+        ui_update=self.ui_update,
+        url=url,
+        entity_label=entity_label,
+    )
 
 if __name__ == "__main__":
   """Application entry point."""

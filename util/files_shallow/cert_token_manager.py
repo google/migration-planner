@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 import requests
 
 from core import cert_auth
+from util import redactor
 from util.auth_manager import TokenManager
 from util.constants import THROTTLING_STATUS_CODES, TOKEN_URL_TEMPLATE
 from util.scope_validator import validate_sharepoint_token_roles
@@ -185,6 +186,8 @@ class CertTokenManager(TokenManager):
       response.raise_for_status()
       token_resp = response.json()
       access_token = token_resp["access_token"]
+      redactor.register_secret(access_token)
+      redactor.register_context(sites=[f"https://{sharepoint_domain}"])
       expires_in = int(token_resp.get("expires_in", 3599))
 
       granted_roles: set[str] = set()
@@ -235,8 +238,13 @@ class CertTokenManager(TokenManager):
       error_detail = ""
       status_code = None
       if error.response is not None:
-        error_detail = f": {error.response.text}"
+        formatted = redactor.format_http_error(error.response)
+        if formatted:
+          error_detail = f": {formatted}"
         status_code = error.response.status_code
+      if not error_detail:
+        cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+        error_detail = f": {redactor.truncate(cause)}"
       if status_code in THROTTLING_STATUS_CODES:
         # Throttling is unrelated to the certificate, so don't point users at
         # re-uploading certificate.pem.

@@ -21,6 +21,7 @@ import pandas as pd
 import psutil
 import requests
 import urllib3
+import ui.utils as ui_utils
 from util.auth_manager import TokenManager
 from util.connectors import UrlInvoker
 from util.enums import FailureType
@@ -29,10 +30,11 @@ from util.monitoring import ResourceMonitor
 from util.scope_validator import TEARDOWN_REMINDER
 from util.utils import ScanConfig
 from util.constants import *
+from util import csv_utils
 from util import legacy_cleanup
 from util import run_logger
 
-class ChatMigrationEstimatorTool(ctk.CTk):
+class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
   """Main Application Class for Migration Planner."""
 
   def __init__(self):
@@ -90,6 +92,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.eta_max_batches = ctk.IntVar(value=DEFAULT_ETA_MAX_BATCHES)
     self.parallel_batches = ctk.IntVar(value=10)
     self.scan_result_csv_path = ctk.StringVar()
+    self._init_log_controls_state()
     self.id_to_display_name = {}
     self.mode = ctk.StringVar(value="sampling")
     self.sample_percentage = ctk.DoubleVar(value=10.0)
@@ -565,10 +568,9 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.build_config_view()
     self.view_config.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
-
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
+    self._mount_cleanup_button()
     self.btn_action_primary.configure(
         text="Get migration estimates",
         command=self.start_scan,
@@ -584,6 +586,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
         text="Stop scan",
@@ -593,6 +596,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         width=180,
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
+    self._mount_export_log_controls()
 
   def show_results_content(self, data):
     try:
@@ -757,8 +761,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -770,20 +773,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -793,7 +783,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       self.selected_page_size = "50"
       self.render_paginated_view(0)
     except Exception as e:
-      print(f"ERROR in show_results_content: {e}")
+      run_logger.log_exception("Error in show_results_content", (type(e), e, e.__traceback__))
       for w in self.view_results.winfo_children():
         w.destroy()
       ctk.CTkLabel(
@@ -1104,7 +1094,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       except:
         pass
     except Exception as e:
-      print(f"ERROR in render_paginated_view: {e}")
+      run_logger.log_exception("Error in render_paginated_view", (type(e), e, e.__traceback__))
       ctk.CTkLabel(
           self.paginated_frame,
           text=f"Error rendering batch details: {e}",
@@ -1384,35 +1374,11 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     )
     if f:
       if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
-        self.df_teams_output.to_csv(f, index=False)
+        csv_utils.safe_to_csv(self.df_teams_output, f, index=False)
 
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
       self.export_report(self.last_scan_data)
-
-  def export_logs(self):
-    """Exports logs accumulated so far asynchronously and non-disruptively."""
-    try:
-      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      f = filedialog.asksaveasfilename(
-          parent=self,
-          initialfile=f"logs_{ts}.log",
-          defaultextension=".log",
-          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
-      )
-      if not f:
-        return
-
-      # Logs are flushed to the live run file per line; copy it off the UI thread.
-      def _write_logs_to_disk():
-        try:
-          run_logger.export_to(f)
-        except Exception as e:
-          self.log_msg(f"Failed to export logs to {f}: {e}")
-
-      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
-    except Exception as e:
-      self.log_msg(f"Error initiating log export: {e}")
 
   # ==========================
   # LOGIC & EXECUTION
@@ -1670,7 +1636,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
-      print(f"Process failed: {e}")
+      run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
@@ -2011,7 +1977,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
       teams_report_path = os.path.join(output_dir, f"teams_report_{ts}.csv")
-      self.df_teams_output.to_csv(teams_report_path, index=False)
+      csv_utils.safe_to_csv(self.df_teams_output, teams_report_path, index=False)
       local_storage.restrict_file_permissions(teams_report_path)
 
       teams_batches_dir = local_storage.ensure_private_dir(
@@ -2025,7 +1991,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         batch_export = batch_data[["Source MicrosoftTeamsID", "Source Type"]]
         safe_name = batch.replace(" ", "")
         batch_path = os.path.join(teams_batches_dir, f"{safe_name}.csv")
-        batch_export.to_csv(batch_path, index=False)
+        csv_utils.safe_to_csv(batch_export, batch_path, index=False)
         local_storage.restrict_file_permissions(batch_path)
 
     result_data = {
@@ -2090,7 +2056,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
               "ConsistencyLevel": "eventual",
           }
 
-        r = session.get(url, headers=headers)
+        r = session.get(url, headers=headers, timeout=csv_utils.DEFAULT_HTTP_TIMEOUT)
         if r.status_code != 200:
           break
         d = r.json()
@@ -2104,45 +2070,15 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     return users
 
   def _resolve_from_csv(self, manager, emails, url=None):
-    if not emails:
-      return []
-    resolved = []
-    if url is None:
-      url = (
-          "{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-          " '{cln}'&$select=id,userPrincipalName"
-      )
-
-    def resolve_one(email):
-      if self.stop_scan_event.is_set():
-        return None
-      token_data = manager.get_valid_token_slot()
-      t = token_data["token"]
-      s = manager.get_session()
-      h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
-      try:
-        cln = email.replace("'", "''")
-        u = url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)
-        r = s.get(u, headers=h)
-        if r.status_code == 200 and r.json().get("value"):
-          return r.json()["value"][0]
-      except:
-        pass
-      finally:
-        manager.return_token_slot(token_data)
-
-    with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-      futures = [exc.submit(resolve_one, e) for e in emails]
-      for f in as_completed(futures):
-        if self.stop_scan_event.is_set():
-          break
-        res = f.result()
-        if res:
-          resolved.append(res)
-          self.ui_update(
-              "user_discovery", count=len(resolved), status="Resolving CSV..."
-          )
-    return resolved
+    return csv_utils.resolve_users_from_csv(
+        manager,
+        emails,
+        stop_event=self.stop_scan_event,
+        log_func=self.log_msg,
+        ui_update=self.ui_update,
+        url=url,
+        entity_label="user",
+    )
 
   def _run_chat_phase(self, config: ScanConfig, stats: Dict[str, int]) -> None:
     """Hooks and orchestrates the encapsulated chat estimating lifecycle."""
@@ -2183,7 +2119,8 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     except Exception as e:
       self.log_msg(f"Critical integration trap within Chat phase: {e}")
-      import traceback
-
-      traceback.print_exc()
+      run_logger.log_exception(
+          "Critical integration trap within Chat phase",
+          (type(e), e, e.__traceback__),
+      )
 

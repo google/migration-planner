@@ -31,6 +31,7 @@ from core.cert_auth import (
     generate_certificate,
     load_certificate,
 )
+from util import redactor
 from util.auth_manager import TokenManager
 from util.constants import (
     COLOR_BACKGROUND,
@@ -684,7 +685,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
       if resp.status_code != 200:
         return False, (
             f"Unable to resolve SharePoint root site (HTTP {resp.status_code}):"
-            f" {resp.text}"
+            f" {redactor.format_http_error(resp)}"
         )
       web_url = resp.json().get("webUrl", "")
 
@@ -723,7 +724,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
           return False, (
               "SharePoint REST check failed for App"
               f" {token_data['client_id'][:5]}... (HTTP {resp.status_code}):"
-              f" {resp.text}"
+              f" {redactor.format_http_error(resp)}"
           )
     return True, domain
   except ThrottledError:

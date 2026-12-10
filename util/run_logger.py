@@ -14,10 +14,11 @@
 
 """Crash-resistant, per-run file logger shared across all migration planners.
 
-Every record is written and flushed to `logs/{planner_type}_{ts}.log` as soon
-as it is logged, so the log survives application crashes and force-quits.
+Every record is written and flushed to an owner-restricted log file inside the
+current user's local application data directory as soon as it is logged, so the
+log survives application crashes and force-quits.
 
-If `logs/` cannot be written, the run falls back to stderr (the terminal), so
+If the log directory cannot be written, the run falls back to stderr, so
 records are only dropped when stderr is unavailable too (e.g. `pythonw`).
 
 Typical usage from a planner UI:
@@ -26,37 +27,64 @@ Typical usage from a planner UI:
   run_logger.start_run("files")             # on "Start scan"
   run_logger.log("Scanning sites...")       # from log_msg
   run_logger.export_to(dest_path)           # from "Export logs"
-
-Future features can log into the active run file without being handed a
-callback:
-
-  logger = run_logger.get_logger("pdf_export")
-  logger.info("PDF generated")
 """
 
 from datetime import datetime
 import atexit
+import codecs
 import logging
 import os
 import re
+import shutil
 import sys
 import threading
 import types
 from typing import Any
 
+from util import redactor
+
 LOGGER_NAME = "migration_planner.run"
-LOGS_DIR = "logs"
+COMPONENT_LOGGER_NAMES = (
+    "util.auth_manager",
+    "chat.scanner",
+    "util.batch_client",
+    "core.cert_auth",
+    "util.files_shallow.cert_token_manager",
+    "util.state_registry",
+    "ui.files_shallow.shallow_ui_helpers",
+)
 _TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 _FILE_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 _EXPORT_CHUNK_BYTES = 1024 * 1024
 # Planner types become part of a file path, so restrict them to a safe charset.
 _PLANNER_TYPE_PATTERN = re.compile(r"^[a-z0-9_]+$")
+_PLANNER_LOG_FILENAME_RE = re.compile(
+    r"^(?:files|chat|exchange)_\d{8}_\d{6}(?:_\d+)?\.log$"
+)
 
 ExcInfo = tuple[type[BaseException], BaseException, types.TracebackType | None]
 
 
+def get_default_logs_dir() -> str:
+  """Returns an OS-specific per-user directory for storing run log files."""
+  if os.name == "nt" or sys.platform == "win32":
+    base_dir = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+  elif sys.platform == "darwin":
+    base_dir = os.path.join(
+        os.path.expanduser("~"), "Library", "Application Support"
+    )
+  else:
+    base_dir = os.environ.get("XDG_DATA_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "share"
+    )
+  return os.path.join(base_dir, "MigrationPlanner", "logs")
+
+
+LOGS_DIR = get_default_logs_dir()
+
+
 class RunFormatter(logging.Formatter):
-  """Formats records as '[YYYY-MM-DD HH:MM:SS] message'.
+  """Formats records as '[YYYY-MM-DD HH:MM:SS] message' with secret redaction.
 
   Leading newlines in the message are hoisted before the timestamp so that
   separator blocks (e.g. "\\n" + "=" * 40) render as blank lines followed by
@@ -64,13 +92,14 @@ class RunFormatter(logging.Formatter):
   """
 
   def format(self, record: logging.LogRecord) -> str:
-    message = record.getMessage()
+    message = redactor.sanitize_secrets(record.getMessage())
     stripped = message.lstrip("\n")
     prefix = "\n" * (len(message) - len(stripped))
     ts = datetime.fromtimestamp(record.created).strftime(_TIMESTAMP_FORMAT)
     line = f"{prefix}[{ts}] {stripped}"
     if record.exc_info:
-      line += "\n" + self.formatException(record.exc_info)
+      exc_text = redactor.sanitize_secrets(self.formatException(record.exc_info))
+      line += "\n" + exc_text
     return line
 
 
@@ -82,7 +111,16 @@ class _RunFileHandler(logging.StreamHandler):
   """
 
   def __init__(self, path: str) -> None:
-    super().__init__(open(path, "a", encoding="utf-8"))
+    if os.name == "posix":
+      fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+      try:
+        os.chmod(path, 0o600)
+      except OSError:
+        pass
+      stream = os.fdopen(fd, "a", encoding="utf-8")
+    else:
+      stream = open(path, "a", encoding="utf-8")
+    super().__init__(stream)
     self.path = path
 
   def emit(self, record: logging.LogRecord) -> None:
@@ -121,6 +159,15 @@ class _RunFileHandler(logging.StreamHandler):
       super().close()
 
 
+class _RunForwardingHandler(logging.Handler):
+  """Forwards component module logs into the active run logger."""
+
+  def emit(self, record: logging.LogRecord) -> None:
+    if record.name == LOGGER_NAME or record.name.startswith(f"{LOGGER_NAME}."):
+      return
+    _logger.handle(record)
+
+
 _logger = logging.getLogger(LOGGER_NAME)
 _logger.setLevel(logging.INFO)
 _logger.propagate = False
@@ -130,10 +177,36 @@ _logger.propagate = False
 # (once by lastResort and once by the chained default excepthook).
 _null_handler = logging.NullHandler()
 _logger.addHandler(_null_handler)
+_forwarding_handler = _RunForwardingHandler()
 
 _state_lock = threading.Lock()
 _active_handler: logging.Handler | None = None
 _hooks_installed = False
+_saved_component_levels: dict[str, int] = {}
+
+
+def attach_component_loggers() -> None:
+  """Routes module loggers into the active run logger while preserving propagation."""
+  with _state_lock:
+    for logger_name in COMPONENT_LOGGER_NAMES:
+      comp_logger = logging.getLogger(logger_name)
+      if logger_name not in _saved_component_levels:
+        _saved_component_levels[logger_name] = comp_logger.level
+      if comp_logger.getEffectiveLevel() > logging.INFO:
+        comp_logger.setLevel(logging.INFO)
+      if _forwarding_handler not in comp_logger.handlers:
+        comp_logger.addHandler(_forwarding_handler)
+
+
+def detach_component_loggers() -> None:
+  """Detaches the run forwarding handler and restores original logger levels."""
+  with _state_lock:
+    for logger_name in COMPONENT_LOGGER_NAMES:
+      comp_logger = logging.getLogger(logger_name)
+      if _forwarding_handler in comp_logger.handlers:
+        comp_logger.removeHandler(_forwarding_handler)
+      if logger_name in _saved_component_levels:
+        comp_logger.setLevel(_saved_component_levels.pop(logger_name))
 
 
 def _unique_log_path(logs_dir: str, planner_type: str) -> str:
@@ -149,14 +222,21 @@ def _unique_log_path(logs_dir: str, planner_type: str) -> str:
 
 
 def _open_file_handler(logs_dir: str, planner_type: str) -> _RunFileHandler:
-  os.makedirs(logs_dir, exist_ok=True)
+  os.makedirs(logs_dir, mode=0o700, exist_ok=True)
+  if os.name == "posix":
+    try:
+      os.chmod(logs_dir, 0o700)
+    except OSError:
+      pass
   handler = _RunFileHandler(_unique_log_path(logs_dir, planner_type))
   handler.setFormatter(RunFormatter())
   return handler
 
 
-def _create_run_handler(planner_type: str) -> tuple[logging.Handler | None, list[str]]:
-  """Creates the run handler: a file in ./logs, else stderr (the terminal).
+def _create_run_handler(
+    planner_type: str,
+) -> tuple[logging.Handler | None, list[str]]:
+  """Creates the run handler: a file in LOGS_DIR, else stderr (the terminal).
 
   Returns:
     The handler (None only if the file fails and stderr is unavailable) and a
@@ -165,7 +245,9 @@ def _create_run_handler(planner_type: str) -> tuple[logging.Handler | None, list
   try:
     return _open_file_handler(LOGS_DIR, planner_type), []
   except OSError as e:
-    warnings = [f"Could not create log file in '{os.path.abspath(LOGS_DIR)}': {e}"]
+    warnings = [
+        f"Could not create log file in '{os.path.abspath(LOGS_DIR)}': {e}"
+    ]
 
   if sys.stderr is not None:
     stderr_handler = logging.StreamHandler(sys.stderr)
@@ -190,6 +272,8 @@ def start_run(planner_type: str) -> str | None:
   global _active_handler
   if not _PLANNER_TYPE_PATTERN.match(planner_type or ""):
     raise ValueError(f"Invalid planner type for log file name: {planner_type!r}")
+
+  attach_component_loggers()
 
   with _state_lock:
     old_handler = _active_handler
@@ -216,6 +300,7 @@ def start_run(planner_type: str) -> str | None:
 def end_run() -> None:
   """Closes the active run handler (if any). Subsequent records are discarded."""
   global _active_handler
+  detach_component_loggers()
   with _state_lock:
     if _active_handler is None:
       return
@@ -243,8 +328,8 @@ def log_exception(message: str, exc_info: ExcInfo) -> None:
   _logger.critical(message, exc_info=exc_info)
 
 
-def export_to(dest_path: str) -> None:
-  """Copies the active run file to dest_path.
+def export_to(dest_path: str, redact_pii: bool = True) -> None:
+  """Copies the active run file to dest_path, sanitizing secrets and optionally PII.
 
   No module-level lock is needed: the handler reference is read once
   (atomic), and the copy is bounded by a size snapshot taken at a record
@@ -252,6 +337,11 @@ def export_to(dest_path: str) -> None:
   threads keep logging. If a new run starts mid-export, the previous run's
   (complete, closed) file is copied, which is still a valid log.
   This performs disk I/O; call it off the UI thread.
+
+  Args:
+    dest_path: Destination file path for the exported log.
+    redact_pii: When True (default), masks emails, tenant domains, SharePoint
+      URLs, and local paths alongside secrets. When False, masks secrets only.
 
   Raises:
     FileNotFoundError: If there is no active run file.
@@ -261,13 +351,86 @@ def export_to(dest_path: str) -> None:
     raise FileNotFoundError("No active log file to export.")
 
   remaining = handler.snapshot_size()
-  with open(handler.path, "rb") as src, open(dest_path, "wb") as dest:
+  sanitizer = redactor.sanitize_pii if redact_pii else redactor.sanitize_secrets
+
+  with (
+      open(handler.path, "rb") as src,
+      open(dest_path, "w", encoding="utf-8", newline="") as dest,
+  ):
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = ""
     while remaining > 0:
       chunk = src.read(min(_EXPORT_CHUNK_BYTES, remaining))
       if not chunk:
         break
-      dest.write(chunk)
       remaining -= len(chunk)
+      text = pending + decoder.decode(chunk, final=(remaining == 0))
+      lines = text.splitlines(keepends=True)
+      if lines and (
+          not lines[-1].endswith(("\n", "\r"))
+          or (remaining > 0 and lines[-1].endswith("\r"))
+      ):
+        pending = lines.pop()
+      else:
+        pending = ""
+      for line in lines:
+        dest.write(sanitizer(line))
+    tail = pending + decoder.decode(b"", final=True)
+    if tail:
+      dest.write(sanitizer(tail))
+
+
+def cleanup_local_data(
+    logs_dir: str | None = None,
+    *,
+    include_legacy_logs: bool = True,
+    cache_dirs: tuple[str, ...] = (),
+    extra_files: tuple[str, ...] = (),
+) -> dict[str, int]:
+  """Closes the active run and deletes planner log files, extra files, and caches.
+
+  Args:
+    logs_dir: Directory containing run log files (defaults to LOGS_DIR).
+    include_legacy_logs: Whether to also clean a legacy `./logs` directory.
+    cache_dirs: Additional local cache directories to remove.
+    extra_files: Specific file paths (e.g., temporary audit logs) to remove.
+
+  Returns:
+    Dict summarizing removed `log_files` and `cache_dirs` counts.
+  """
+  end_run()
+  redactor.clear_registered()
+  target_logs_dir = logs_dir or LOGS_DIR
+  log_dirs = [target_logs_dir]
+  if include_legacy_logs:
+    legacy_dir = os.path.abspath("logs")
+    if os.path.abspath(target_logs_dir) != legacy_dir:
+      log_dirs.append(legacy_dir)
+
+  removed_logs = 0
+  for d in log_dirs:
+    if not os.path.isdir(d):
+      continue
+    for entry in os.listdir(d):
+      if not _PLANNER_LOG_FILENAME_RE.match(entry):
+        continue
+      entry_path = os.path.join(d, entry)
+      if os.path.isfile(entry_path):
+        os.remove(entry_path)
+        removed_logs += 1
+
+  for extra_path in extra_files:
+    if os.path.isfile(extra_path):
+      os.remove(extra_path)
+      removed_logs += 1
+
+  removed_caches = 0
+  for cache_dir in cache_dirs:
+    if os.path.isdir(cache_dir):
+      shutil.rmtree(cache_dir, ignore_errors=False)
+      removed_caches += 1
+
+  return {"log_files": removed_logs, "cache_dirs": removed_caches}
 
 
 def get_logger(feature: str | None = None) -> logging.Logger:

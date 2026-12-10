@@ -91,7 +91,7 @@ class TestMigrationScanner(unittest.TestCase):
           return {"value": [{"createdDateTime": "2026-05-07T08:00:00Z"}]}, 200
         elif "$skip=10000" in url:
           return {"value": [{"createdDateTime": "2026-05-07T07:00:00Z"}]}, 200
-        elif url.endswith("/channels/channel_id"):
+        elif "/channels/channel_id" in url and "/messages" not in url:
           return {"createdDateTime": "2026-05-07T06:00:00Z"}, 200
         return {"value": []}, 200
 
@@ -848,6 +848,133 @@ class TestChatScannerService(unittest.TestCase):
     self.assertEqual((msgs, members, successes), (0, 0, 0))
     self.token_manager.return_token_slot.assert_called_once_with(
         self.token_data
+    )
+
+  def test_process_single_chat_omits_select_for_chat_members(self):
+    """Verify chat member queries omit $select (unsupported by Graph)."""
+    scanner_mock = mock.Mock()
+    scanner_mock.count_chat_messages.return_value = 3
+    members_resp = mock.Mock()
+    members_resp.json.return_value = {"value": [{"id": "m1"}, {"id": "m2"}]}
+    self.client.get_with_retry.return_value = members_resp
+
+    ok, msg_count, member_count = self.service._process_single_chat(
+        "chat_123", self.token_manager, scanner_mock, self.token_data, self.session
+    )
+
+    self.assertTrue(ok)
+    self.assertEqual(msg_count, 3)
+    self.assertEqual(member_count, 2)
+    called_url = self.client.get_with_retry.call_args[0][1]
+    self.assertTrue(called_url.endswith("/chats/chat_123/members"))
+    self.assertNotIn("$select", called_url)
+
+
+class TestGraphSelectQueryParams(unittest.TestCase):
+  """Verify Chat and Teams Graph endpoints only send $select where supported."""
+
+  def setUp(self):
+    self.client = mock.Mock(spec=GraphBatchClient)
+    self.metrics = mock.Mock(spec=MetricsRegistry)
+    self.scanner = MigrationScanner(client=self.client, metrics=self.metrics)
+    self.token_manager = mock.Mock(spec=TokenManager)
+    self.token_data = {"token": "fake_token"}
+    self.token_manager.get_valid_token_slot.return_value = self.token_data
+    self.session = mock.Mock()
+    self.token_manager.get_session.return_value = self.session
+
+  def test_count_chat_messages_omits_unsupported_select(self):
+    requested_urls = []
+
+    def mock_get(*args, **kwargs):
+      url = args[1]
+      requested_urls.append(url)
+      resp = mock.Mock()
+      if len(requested_urls) <= 15:
+        resp.json.return_value = {
+            "value": [{"id": f"m{i}"} for i in range(50)],
+            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/chats/c1/messages?$top=50&page={len(requested_urls)}",
+        }
+      elif "$skip=" in url:
+        resp.json.return_value = {"value": []}
+      else:
+        resp.json.return_value = {"value": [{"id": "last"}]}
+      return resp
+
+    self.client.get_with_retry.side_effect = mock_get
+    self.scanner.count_chat_messages(self.token_manager, "c1")
+
+    self.assertTrue(requested_urls)
+    for url in requested_urls:
+      self.assertNotIn("$select", url)
+
+  def test_count_channel_messages_async_select_only_on_channel_metadata(self):
+    requested_urls = []
+
+    async def _run():
+      call_idx = 0
+
+      async def mock_get(*args, **kwargs):
+        nonlocal call_idx
+        url = args[1]
+        requested_urls.append(url)
+        if "$top=50" in url:
+          call_idx += 1
+          if call_idx < 16:
+            return {
+                "value": [{"id": "1"}],
+                "@odata.nextLink": f"http://dummy/messages?$top=50&p={call_idx}",
+            }, 200
+          return {"value": [{"id": "1"}]}, 200
+        if "$skip=10000" in url:
+          return {"value": [{"createdDateTime": "2026-05-07T07:00:00Z"}]}, 200
+        if "$top=1" in url and "$skip=" not in url:
+          return {"value": [{"createdDateTime": "2026-05-07T08:00:00Z"}]}, 200
+        if "/channels/channel_id?" in url:
+          return {"createdDateTime": "2026-05-07T06:00:00Z"}, 200
+        return {"value": [{"id": "1"}]}, 200
+
+      self.client.get_with_retry_async.side_effect = mock_get
+      self.scanner._jump_scan = mock.AsyncMock(return_value=(10000, None))
+
+      await self.scanner.count_channel_messages_async(
+          self.token_manager, self.session, "team_id", "channel_id", self.token_data
+      )
+
+    asyncio.run(_run())
+
+    message_urls = [u for u in requested_urls if "/messages" in u]
+    self.assertTrue(message_urls)
+    for url in message_urls:
+      self.assertNotIn("$select", url)
+
+    channel_urls = [u for u in requested_urls if "/channels/channel_id?" in u]
+    self.assertEqual(len(channel_urls), 1)
+    self.assertIn("$select=id,createdDateTime", channel_urls[0])
+
+  def test_channel_and_team_details_batches_use_select(self):
+    captured_urls = []
+
+    def mock_batch(*args, **kwargs):
+      requests_payload = args[4]
+      for req in requests_payload:
+        captured_urls.append(req["url"])
+      return {
+          req["id"]: {"status": 200, "body": {"value": []}}
+          for req in requests_payload
+      }
+
+    self.client.execute_batch_request.side_effect = mock_batch
+    self.scanner.fetch_all_channels_for_teams_batch(self.token_manager, ["t1"])
+    self.scanner.fetch_team_details_batch(self.token_manager, ["t1"])
+
+    self.assertEqual(
+        captured_urls,
+        [
+            "/teams/t1/channels?$select=id,membershipType",
+            "/teams/t1/channels?$select=id,membershipType",
+            "/teams/t1/members?$select=id",
+        ],
     )
 
 
