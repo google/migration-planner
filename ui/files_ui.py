@@ -16,6 +16,8 @@ from util.enums import FailureType
 from util import csv_utils
 from util import local_storage
 from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util import dependency_guard
+from util import provenance
 from util import run_logger
 import json
 import pandas as pd
@@ -770,6 +772,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
@@ -799,6 +806,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       
       self.skipped_actual_scan = False
       file_metrics = self._try_get_metrics_from_csv_report(config)
+      loaded_from_csv_report = file_metrics is not None
       failures = []
       if file_metrics is None:
         manager = self.factory.get_manager()
@@ -1091,6 +1099,27 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         )
         local_storage.restrict_file_permissions(deep_scan_path)
         self.log_msg(f"Deep Scan recommended sites exported to: {deep_scan_path}")
+
+      if loaded_from_csv_report:
+        exec_mode = "csv_recalculate"
+      elif is_shallow_mode:
+        exec_mode = "shallow_scan"
+      else:
+        exec_mode = "deep_scan"
+      try:
+        provenance.write_provenance_manifest(
+            output_dir,
+            workload="files",
+            execution_mode=exec_mode,
+            source=config.user_source,
+        )
+        self.log_msg(
+            "Provenance manifest written to:"
+            f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+        )
+      except Exception as manifest_err:  # pylint: disable=broad-except
+        # Provenance is a support signal only; never fail a completed scan over it.
+        self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
       
       self.log_msg(TEARDOWN_REMINDER)
       self.ui_update("phase_status", source="plan_generation", status="complete")
@@ -2155,7 +2184,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.val_parallel_batches = self.parallel_batches.get()
 
     config = self._get_scan_configuration()
+    # Detection only: restore the flag this parse sets so that cancelling below
+    # leaves no stale state (the scan thread recomputes it).
+    prev_skipped_actual_scan = getattr(self, "skipped_actual_scan", False)
     is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
+    self.skipped_actual_scan = prev_skipped_actual_scan
+    if not is_report_upload:
+      cred_error = shallow_ui_helpers.validate_credentials(config)
+      if cred_error:
+        messagebox.showerror("Validation Error", cred_error, parent=self)
+        return
 
     # Shallow Scan estimates versions from StorageMetrics at no extra cost.
     if self.val_include_file_versions and not self.val_shallow_scan:
@@ -2247,9 +2285,13 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
 if __name__ == "__main__":
   """Application entry point."""
+  dependency_guard.run_startup_check()
   from util.tls import configure_os_truststore
 
   configure_os_truststore()
+  import urllib3
+  # Suppress SSL warnings for cleaner console output
+  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
   # Configure High DPI scaling if necessary (Windows)
   try:

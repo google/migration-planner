@@ -42,6 +42,11 @@ class UrlInvoker():
         context: str = ""
     ) -> List[Dict[str, Any]]:
 
+        # Initialised before the try so the finally/return below stay valid even
+        # if no token slot can be checked out (e.g. the manager never signed in).
+        token_data = None
+        final_responses = []
+        failed_responses = []
         try:
             # Failsafe
             if logger is None:
@@ -94,7 +99,8 @@ class UrlInvoker():
         except Exception as e:
             logger(f"Error in {context}: {e}")
         finally:
-            self.token_manager.return_token_slot(token_data)
+            if token_data is not None:
+                self.token_manager.return_token_slot(token_data)
 
         return final_responses + failed_responses
 

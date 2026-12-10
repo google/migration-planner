@@ -1,0 +1,5 @@
+# Expanded by `git archive` (including GitHub source zips, which omit .git/)
+# via `.gitattributes` export-subst. Read as plain text by util/provenance.py
+# and never imported or executed, so unusual ref names cannot inject code.
+node: $Format:%H$
+ref-names: $Format:%D$

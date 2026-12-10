@@ -28,6 +28,8 @@ from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculat
 from util.enums import FailureType
 from util import csv_utils
 from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util import dependency_guard
+from util import provenance
 from util import run_logger
 
 class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
@@ -196,9 +198,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
   def go_back_to_selector(self):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    selector_path = os.path.join(current_dir, "../migration_planner.py")
+    repo_root = os.path.dirname(current_dir)
+    selector_path = os.path.join(repo_root, "migration_planner.py")
     subprocess.Popen(
         [sys.executable, selector_path],
+        cwd=repo_root,
         start_new_session=True,
         close_fds=True,
         stdin=subprocess.DEVNULL,
@@ -1447,6 +1451,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
@@ -1717,6 +1726,9 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
     # 4. Resolve Users
     if config.user_source == "csv":
+      self._last_execution_mode = (
+          "csv_delta_scan" if scanning_required else "csv_recalculate"
+      )
       if scanning_required:
         self.log_msg("Delta Scan required. Resolving User IDs...")
         all_users = self._resolve_from_csv(manager, users_to_resolve)
@@ -2571,6 +2583,26 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       csv_utils.safe_to_csv(batch_export, batch_path, index=False)
       local_storage.restrict_file_permissions(batch_path)
 
+    exec_mode = (
+        getattr(self, "_last_execution_mode", "live_scan")
+        if config.user_source == "csv"
+        else "live_scan"
+    )
+    try:
+      provenance.write_provenance_manifest(
+          output_dir,
+          workload="exchange_online",
+          execution_mode=exec_mode,
+          source=config.user_source,
+      )
+      self.log_msg(
+          "Provenance manifest written to:"
+          f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+      )
+    except Exception as manifest_err:  # pylint: disable=broad-except
+      # Provenance is a support signal only; never fail a completed scan over it.
+      self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
+
     result_data = {
         "total_users": len(df),
         "total_emails": stats["emails"],
@@ -3120,9 +3152,13 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
 if __name__ == "__main__":
   """Application entry point."""
+  dependency_guard.run_startup_check()
+  import urllib3
   from util.tls import configure_os_truststore
 
   configure_os_truststore()
+  # Suppress SSL warnings for cleaner console output
+  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
   # Configure High DPI scaling if necessary (Windows)
   try:

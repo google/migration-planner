@@ -1813,6 +1813,50 @@ class ValidateCertificateAuthTest(unittest.TestCase):
     self.assertEqual(retry.total, shallow_ui_helpers.PREFLIGHT_MAX_RETRIES)
     session.close()
 
+  def test_missing_or_mismatched_credentials_fail_fast_without_blocking(self):
+    from ui.files_shallow import shallow_ui_helpers
+    from util.auth_manager import TokenManager
+    from util.files_shallow.cert_token_manager import CertTokenManager
+
+    invalid_configs = [
+        mock.Mock(tenant_id="", client_ids=[], client_secrets=[], retries=1, backoff=1),
+        mock.Mock(tenant_id="tenant", client_ids=[], client_secrets=["sec"], retries=1, backoff=1),
+        mock.Mock(tenant_id="tenant", client_ids=["cid"], client_secrets=[], retries=1, backoff=1),
+        mock.Mock(tenant_id="", client_ids=["cid"], client_secrets=["sec"], retries=1, backoff=1),
+        mock.Mock(tenant_id="tenant", client_ids=["c1", "c2"], client_secrets=["s1"], retries=1, backoff=1),
+    ]
+    for cfg in invalid_configs:
+      ok, detail = shallow_ui_helpers.validate_certificate_auth(cfg)
+      self.assertFalse(ok)
+      self.assertTrue(detail)
+
+      with mock.patch.object(shallow_ui_helpers.messagebox, "showerror") as mock_err:
+        proceed = shallow_ui_helpers.ensure_certificates_and_prompt(
+            mock.Mock(), cfg, mock.Mock()
+        )
+        self.assertFalse(proceed)
+        mock_err.assert_called_once()
+
+    # TokenManager keeps its original no-op sign-in for blank credentials (the
+    # Exchange ETA-only path relies on it) but never deadlocks on checkout, and
+    # UrlInvoker turns that into a logged error instead of UnboundLocalError.
+    from util.connectors import UrlInvoker
+
+    with TokenManager("", [], [], concurrency=1, retries=1, backoff=1) as tm:
+      tm.authenticate_all()  # No apps: no network call and no exception.
+      with self.assertRaises(RuntimeError):
+        tm.get_valid_token_slot()
+      logged = []
+      responses = UrlInvoker(tm, 1, 1, 0, 0).invoke(
+          "https://graph.microsoft.com/v1.0", [], logged.append, context="test"
+      )
+      self.assertEqual(responses, [])
+      self.assertTrue(any("No authenticated token slots" in line for line in logged), logged)
+
+    with CertTokenManager("", [], [], concurrency=1, retries=1, backoff=1) as ctm:
+      with self.assertRaises(ValueError):
+        ctm.ensure_domain_authenticated("contoso.sharepoint.com")
+
 
 if __name__ == "__main__":
   unittest.main()

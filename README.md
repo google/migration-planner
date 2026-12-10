@@ -10,7 +10,7 @@
   - **Automated Deep Scan Recommendations**: Sites containing an entity (Site, Subsite, or Document Library) exceeding **500k items** (Large Resources) are included in batch planning and ETA calculations like any other site, and are additionally exported to `suggested_batches/DeepScanRecommended.csv` for targeted Deep Scans. A warning reminds you that entities with >500k items must be split into smaller entities before migration.
   - **Failed Document Library Tracking**: Surfaces a **Failed Document Library Count** card on the results dashboard and a `Failed DL Count` column in exported CSV reports if any Document Library fails to scan.
   - **Site Report CSV Upload for Instant ETA Recalculation**: Upload a previously generated `site_report_<timestamp>.csv` (from either Shallow Scan or Deep Scan, covering both OneDrive and SharePoint sites) via **Upload CSV** to recalculate migration batches and ETAs without re-scanning. If app credentials are provided, the tenant's license count is fetched so ETAs use the correct license tier; otherwise the lowest tier is assumed and a warning is shown.
-  - **Note**: The new feature requires an additional library `cryptography`. Please run `pip install cryptography` or `pip3 install cryptography` if faced with errors like `ModuleNotFoundError: No module named 'cryptography'`
+  - **Note**: Dependencies (including `cryptography`) are hash-pinned in `requirements.lock`. Reinstall inside a fresh virtual environment with `pip install --require-hashes -r requirements.lock` if you see missing-module errors.
 
 ## DISCLAIMER
 
@@ -37,11 +37,12 @@
 - [Introduction](#introduction)
 - [Prerequisites & Installation](#prerequisites--installation)
   - [1. Python Version](#1-python-version)
-  - [2. Installation Steps](#2-installation-steps)
+  - [2. Installation Steps (Fresh Virtual Environment + Hash-Locked Dependencies)](#2-installation-steps-fresh-virtual-environment--hash-locked-dependencies)
     - [Windows](#windows)
     - [macOS](#macos)
     - [Linux (Ubuntu/Debian)](#linux-ubuntudebian)
-  - [3. Setting up a Virtual Environment (Optional / Corp Policy)](#3-setting-up-a-virtual-environment-optional--corp-policy)
+  - [3. Dependency Drift Check & Updating Dependencies](#3-dependency-drift-check--updating-dependencies)
+  - [4. TLS Certificate Verification (OS Trust Store)](#4-tls-certificate-verification-os-trust-store)
 - [Setting up Microsoft Azure](#setting-up-microsoft-azure)
   - [1. Register the App](#1-register-the-app)
   - [2. Grant Permissions](#2-grant-permissions)
@@ -74,71 +75,95 @@ The Migration Planner is a desktop application designed to help deployment partn
 
 ### 1. Python Version
 
-Please ensure you have **Python 3.10** or newer installed on your system.
+The hash-locked dependency file (`requirements.lock`) supports **Python 3.11 through 3.13** across Windows, macOS, and Linux (Python 3.10 reached EOL in October 2026 and cannot receive `Pillow >= 13.0.0` security fixes).
 
-### 2. Installation Steps
+> **Current runtime note:** the tool itself currently requires Python **3.12** or **3.13**.
+
+### 2. Installation Steps (Fresh Virtual Environment + Hash-Locked Dependencies)
+
+Always install Migration Planner into a **fresh virtual environment** using the hash-pinned lockfile (`requirements.lock`) rather than installing unpinned packages globally.
 
 #### Windows
-1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download the latest installer.
+1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download a supported Python 3.12 or 3.13 installer.
     *   **Important**: Ensure the checkbox **"tcl/tk and IDLE"** is selected during installation (it is usually selected by default). This installs the necessary GUI components.
     *   **Important**: Check the box **"Add Python to PATH"** during installation.
-2.  **Verify Installation**: Open Command Prompt (cmd) or PowerShell and make sure the following commands run successfully and return you the version ids of python and pip:
+2.  **Verify Installation**: Open Command Prompt (cmd) or PowerShell and confirm `python` and `pip` work:
     ```cmd
     python --version
     pip --version
     ```
-3.  **Install Dependencies**: Run the following command:
+3.  **Create a Fresh Virtual Environment & Install Hash-Locked Dependencies** (from the repository root):
     ```cmd
-    pip install customtkinter requests pandas psutil Pillow urllib3 sortedcontainers aiohttp certifi cryptography
+    python -m venv venv
+    .\venv\Scripts\activate
+    python -m pip install --require-hashes -r requirements.lock
     ```
 
 #### macOS
-1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download the macOS installer. Alternatively, use Homebrew from the terminal (`brew install python`).
-2.  **Install Tkinter**: If you are using Homebrew or encounter GUI errors, you may need to explicitly install the Tkinter library:
+1.  **Download Python**: Visit [python.org/downloads](https://www.python.org/downloads/) and download a supported macOS installer, or install via Homebrew (`brew install python@3.12`).
+2.  **Install Tkinter**: If you are using Homebrew or encounter GUI errors, install the Tkinter library:
     ```bash
     brew install python-tk
     ```
-3.  **Verify Installation**: Open Command Prompt (cmd) or PowerShell and make sure the following commands run successfully and return you the version ids of python and pip:
+3.  **Verify Installation**: Open Terminal and confirm `python3` and `pip3` work:
     ```bash
     python3 --version
     pip3 --version
     ```
-4.  **Install Dependencies**:
+4.  **Create a Fresh Virtual Environment & Install Hash-Locked Dependencies** (from the repository root):
     ```bash
-    pip3 install customtkinter requests pandas psutil Pillow urllib3 sortedcontainers aiohttp certifi cryptography
+    python3 -m venv venv
+    source venv/bin/activate
+    python -m pip install --require-hashes -r requirements.lock
     ```
 
 #### Linux (Ubuntu/Debian)
-1.  **Install Python**: Python is usually pre-installed. If not, run:
+1.  **Install Python, venv, and Tkinter**:
     ```bash
     sudo apt-get update
-    sudo apt-get install python3 python3-pip
+    sudo apt-get install python3 python3-pip python3-venv python3-tk
     ```
-2.  **Install Tkinter**: Linux often requires the separate Tkinter package:
+2.  **Create a Fresh Virtual Environment & Install Hash-Locked Dependencies** (from the repository root):
     ```bash
-    sudo apt-get install python3-tk
-    ```
-3.  **Install Dependencies**:
-    ```bash
-    pip3 install customtkinter requests pandas psutil Pillow urllib3 sortedcontainers aiohttp certifi cryptography
-    ```
-
-### 3. Setting up a Virtual Environment (Optional / Corp Policy)
-
-If your organization restricts installing packages globally, use a virtual environment:
-
-1.  **Create the environment**:
-    ```bash
-    # Windows
-    python -m venv venv
-
-    # Mac/Linux
     python3 -m venv venv
+    source venv/bin/activate
+    python -m pip install --require-hashes -r requirements.lock
     ```
-2.  **Activate the environment**:
-    *   Windows: `.\venv\Scripts\activate`
-    *   Mac/Linux: `source venv/bin/activate`
-3.  **Install packages** as shown above inside this environment.
+
+### 3. Dependency Drift Check & Updating Dependencies
+
+At startup, `util/dependency_guard.py` runs a fast accidental-drift version check against `requirements.manifest.json` (generated from `requirements.lock`) and **blocks startup (exit code 2) by default** if installed package versions drift from the lockfile. You can also run it directly:
+
+```bash
+# Check installed versions against the lockfile manifest (strict by default)
+python -m util.dependency_guard
+
+# Optional: also verify PEP 376 RECORD SHA-256 hashes (slower)
+python -m util.dependency_guard --verify-record --json
+```
+
+For local development or troubleshooting only, set `MIGRATION_PLANNER_ALLOW_DRIFT=1` (or pass `--allow-drift` to the CLI) to warn and continue instead of blocking startup.
+
+> **Scope note:** A Python startup check detects *accidental* dependency drift only — it cannot stop deliberate local tampering (`.pth` hooks execute before user code, `.pyc` bytecode is unhashed in `RECORD`, and `RECORD` is mutable on disk). Integrity depends on installing `requirements.lock` with `--require-hashes` in a fresh virtual environment paired with scheduled CI vulnerability scanning.
+
+**For maintainers updating dependencies:** edit version-bounded direct dependencies in `requirements.in` and regenerate both `requirements.lock` and `requirements.manifest.json`:
+
+```bash
+uv pip compile --universal --generate-hashes --python-version 3.11 --no-emit-index-url requirements.in -o requirements.lock
+python3 tools/generate_lock_manifest.py
+```
+
+### 4. TLS Certificate Verification (OS Trust Store)
+
+HTTPS connections verify server certificates against the **operating system's trust store** via the hash-locked [`truststore`](https://pypi.org/project/truststore/) package (minimum supported version **0.10.5**), so root CAs deployed for enterprise TLS-inspection proxies are honored.
+
+If `truststore` is missing, older than 0.10.5, or reports no version, the tool logs a warning (for example `truststore package not installed; using default verified CA bundle.`) and falls back to certifi's CA bundle. Certificate verification stays enabled either way. To resolve the warning, reinstall the locked dependencies inside your virtual environment:
+
+```bash
+python -m pip install --require-hashes -r requirements.lock
+```
+
+> **Maintainers:** when bumping `truststore`, keep its lower bound in `requirements.in` in sync with `MIN_TRUSTSTORE_VERSION` in `util/tls.py` (enforced by `tests/tls_and_compat_test.py`).
 
 ---
 
@@ -439,6 +464,7 @@ Once the scan completes, the tool creates a timestamped folder inside the per-us
 It contains:
 1.  **User Report (`user_report.csv`)**: A master list of all users, their item counts, and their suggested Batch (e.g., "Batch 1").
 2.  **Batch Files (`suggested batches/`)**: Individual CSV files (Batch1.csv, Batch2.csv) ready for use in migration tool. Headers are formatted as **Source Exchange Email**.
+3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written outside the CSVs so CSV schemas and re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`%LOCALAPPDATA%\MigrationPlanner\logs\exchange_<timestamp>.log` on Windows, `~/Library/Application Support/MigrationPlanner/logs/exchange_<timestamp>.log` on macOS, and `$XDG_DATA_HOME/MigrationPlanner/logs/` or `~/.local/share/MigrationPlanner/logs/exchange_<timestamp>.log` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
@@ -453,6 +479,7 @@ Once the scan completes, artifacts are saved under the per-user `MigrationPlanne
 1.  **Site Report (`site_report_<timestamp>.csv`)**: Site-by-site breakdown of subsites, Document Libraries (`DL Count` and `Failed DL Count` in Shallow Scan), lists, folders, files, corpus size, threshold count (`>500k`), and `Suggested Batch`.
 2.  **Suggested Batch Files (`suggested_batches/`)**: Individual batch CSV files (`Batch1.csv`, `Batch2.csv`, etc.) ready for migration planning.
 3.  **Sites for Deep Scan (`suggested_batches/DeepScanRecommended.csv`)** *(Shallow Scan, when entities >500k items are detected)*: A ready-to-upload `Entity` CSV containing the URLs of sites that exceeded the 500k item threshold so you can run a targeted Deep Scan on them.
+4.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs so `site_report` and `Entity` CSV re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/files_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions. You can export logs (with optional PII redaction) via **"Export logs"** or clear stored run logs with **"Clean Up Local Logs"**.
 
@@ -465,6 +492,7 @@ Once the scan completes, the tool creates a timestamped folder inside the per-us
 It contains:
 1.  **Teams Report (`teams_report_<timestamp>.csv`)**: Master list of analyzed Teams, IDs, channel counts, and assigned migration batch.
 2.  **Batch Files (`suggested teams batches/`)**: Individual CSV batch files formatted with the header **Source MicrosoftTeamsID**.
+3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/chat_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
