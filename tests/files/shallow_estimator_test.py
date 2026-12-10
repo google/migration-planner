@@ -1601,7 +1601,7 @@ class ValidateCertificateAuthTest(unittest.TestCase):
         self.session = test._FakeSession({"/_api/web": sp_resp})
         test.sp_session = self.session
 
-      def load_or_generate_all_certificates(self, current_logger=None):
+      def load_all_certificates(self, current_logger=None):
         return []
 
       def ensure_domain_authenticated(self, domain, current_logger=None):
@@ -1622,8 +1622,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
         graph_resp, sp_resp, cert_error, cert_exception
     )
     config = mock.Mock(
-        tenant_id="tenant",
-        client_ids=["client-1"],
+        tenant_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        client_ids=["11111111-2222-3333-4444-555555555555"],
         client_secrets=["secret-1"],
         retries=1,
         backoff=1,

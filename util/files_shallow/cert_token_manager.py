@@ -23,7 +23,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 import requests
 
@@ -59,60 +59,68 @@ class CertTokenManager(TokenManager):
     self.retries = min(5, max(1, retries))
     self._lock = threading.Lock()
     self._domain_queues: Dict[str, queue.Queue] = {}
-    self._app_certs: Dict[str, Dict[str, str]] = {}
+    # Private key objects stay in memory only; close() drops the references.
+    self._app_certs: Dict[str, cert_auth.LoadedCertificate] = {}
+
+  def close(self) -> None:
+    """Releases pooled connections and drops in-memory key references."""
+    self._app_certs.clear()
+    super().close()
+
+  def _load_certificate(
+      self,
+      client_id: str,
+      current_logger: Optional[Callable[[str], None]] = None,
+  ) -> cert_auth.LoadedCertificate:
+    """Returns the in-memory certificate for an app, loading it once."""
+    loaded = self._app_certs.get(client_id)
+    if loaded is None:
+      loaded = cert_auth.load_certificate(self.tenant_id, client_id)
+      self._app_certs[client_id] = loaded
+      msg = (
+          f"Loaded certificate for App {client_id[:5]}... (thumbprint "
+          f"{loaded.info.sha1_thumbprint}, expires "
+          f"{loaded.info.not_valid_after.date().isoformat()})."
+      )
+      logger.info(msg)
+      if current_logger:
+        current_logger(msg)
+    return loaded
+
+  def load_all_certificates(
+      self, current_logger: Optional[Callable[[str], None]] = None
+  ) -> List[str]:
+    """Loads the saved certificate of every configured app into memory.
+
+    Certificates are created and uploaded in the Shallow Scan certificate
+    setup (shallow_ui_helpers.ensure_certificates_and_prompt); this method
+    only loads them.
+
+    Returns:
+      Paths of the public certificate.pem files.
+
+    Raises:
+      cert_auth.CertificateSetupRequired: An app has no usable certificate.
+      cert_auth.CertificateLocked: A certificate cannot be unlocked.
+    """
+    return [
+        str(self._load_certificate(client_id, current_logger).pem_path)
+        for client_id, _ in self.apps
+    ]
 
   def load_or_generate_all_certificates(
       self, current_logger: Optional[Callable[[str], None]] = None
   ) -> List[str]:
-    """Loads or generates certificates for all configured apps.
-
-    Returns:
-      List of absolute paths to generated/existing certificate.pem files.
-    """
-    pem_paths = []
-    for client_id, client_secret in self.apps:
-      if not cert_auth.check_certificate_exists(
-          tenant_id=self.tenant_id, client_id=client_id
-      ):
-        if current_logger:
-          current_logger(
-              f"Generating local X.509 certificate for App {client_id[:5]}..."
-          )
-        pem_path, _ = cert_auth.generate_certificate(
-            client_secret=client_secret,
-            tenant_id=self.tenant_id,
-            client_id=client_id,
-        )
-      else:
-        _, pem_path, _ = cert_auth.get_cert_paths(
-            tenant_id=self.tenant_id, client_id=client_id
-        )
-
-      private_key_pem, thumbprint = cert_auth.load_certificate(
-          client_secret=client_secret,
-          tenant_id=self.tenant_id,
-          client_id=client_id,
-      )
-      self._app_certs[client_id] = {
-          "private_key_pem": private_key_pem,
-          "thumbprint": thumbprint,
-          "pem_path": pem_path,
-      }
-      pem_paths.append(pem_path)
-    return pem_paths
+    """Alias of load_all_certificates() kept for existing callers."""
+    return self.load_all_certificates(current_logger)
 
   def _create_client_assertion(self, client_id: str) -> str:
     """Creates an RS256 signed JWT assertion for Microsoft Entra ID."""
-    cert_info = self._app_certs.get(client_id)
-    if not cert_info:
-      self.load_or_generate_all_certificates()
-      cert_info = self._app_certs.get(client_id)
-    if not cert_info:
-      raise ValueError(f"Certificate not loaded for client_id {client_id[:5]}")
+    loaded = self._load_certificate(client_id)
 
     token_url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
     now = int(time.time())
-    thumbprint_bytes = bytes.fromhex(cert_info["thumbprint"])
+    thumbprint_bytes = bytes.fromhex(loaded.info.sha1_thumbprint)
     x5t = (
         base64.urlsafe_b64encode(thumbprint_bytes)
         .rstrip(b"=")
@@ -147,10 +155,7 @@ class CertTokenManager(TokenManager):
     )
     signing_input = header_b64 + b"." + payload_b64
 
-    private_key = serialization.load_pem_private_key(
-        cert_info["private_key_pem"].encode("utf-8"), password=None
-    )
-    signature = private_key.sign(
+    signature = loaded.private_key.sign(
         signing_input,
         padding.PKCS1v15(),
         hashes.SHA256(),
