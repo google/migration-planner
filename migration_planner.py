@@ -55,6 +55,7 @@ import subprocess
 import sys
 import customtkinter as ctk
 from util.constants import *
+from util.tls import configure_os_truststore
 
 class SelectorApp(ctk.CTk):
   """Main application for workload selection."""
@@ -113,5 +114,6 @@ class SelectorApp(ctk.CTk):
 
 
 if __name__ == "__main__":
+  configure_os_truststore()
   app = SelectorApp()
   app.mainloop()

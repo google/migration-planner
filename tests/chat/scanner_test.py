@@ -423,7 +423,6 @@ class TestChatScannerService(unittest.TestCase):
   def setUp(self):
     self.client = mock.Mock(spec=GraphBatchClient)
     self.metrics = mock.Mock(spec=MetricsRegistry)
-    self.audit_logger = mock.Mock()
     self.stop_event = mock.Mock()
     self.stop_event.is_set.return_value = False
     self.log_func = mock.Mock()
@@ -432,7 +431,6 @@ class TestChatScannerService(unittest.TestCase):
     self.service = ChatScannerService(
         client=self.client,
         metrics=self.metrics,
-        audit_logger=self.audit_logger,
         stop_event=self.stop_event,
         log_func=self.log_func,
         ui_callback=self.ui_callback,
