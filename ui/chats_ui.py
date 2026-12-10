@@ -24,6 +24,7 @@ import urllib3
 from util.auth_manager import TokenManager
 from util.connectors import UrlInvoker
 from util.enums import FailureType
+from util import local_storage
 from util.monitoring import ResourceMonitor
 from util.scope_validator import TEARDOWN_REMINDER
 from util.utils import ScanConfig
@@ -2006,15 +2007,16 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     time.sleep(0.5)
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join("outputs", ts)
-    os.makedirs(output_dir, exist_ok=True)
+    output_dir = local_storage.get_outputs_dir(ts)
 
     if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
       teams_report_path = os.path.join(output_dir, f"teams_report_{ts}.csv")
       self.df_teams_output.to_csv(teams_report_path, index=False)
+      local_storage.restrict_file_permissions(teams_report_path)
 
-      teams_batches_dir = os.path.join(output_dir, "suggested batches")
-      os.makedirs(teams_batches_dir, exist_ok=True)
+      teams_batches_dir = local_storage.ensure_private_dir(
+          os.path.join(output_dir, "suggested batches")
+      )
       unique_team_batches = self.df_teams_output["Suggested Batch"].unique()
       for batch in unique_team_batches:
         if not batch:
@@ -2024,6 +2026,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         safe_name = batch.replace(" ", "")
         batch_path = os.path.join(teams_batches_dir, f"{safe_name}.csv")
         batch_export.to_csv(batch_path, index=False)
+        local_storage.restrict_file_permissions(batch_path)
 
     result_data = {
         "total_users": 0,

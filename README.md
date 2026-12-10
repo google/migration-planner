@@ -425,9 +425,15 @@ The top cards display the total scope of the Chat/Teams migration:
 
 ## Outputs & Artifacts
 
+### Local Data Handling & Retention
+
+*   **Per-User Application Data Directory**: Generated CSV reports and suggested batch files are written to an owner-restricted per-user application data directory (`%LOCALAPPDATA%\MigrationPlanner\outputs\<timestamp>\` on Windows, `~/Library/Application Support/MigrationPlanner/outputs/<timestamp>/` on macOS, or `$XDG_DATA_HOME/MigrationPlanner/outputs/<timestamp>/` / `~/.local/share/MigrationPlanner/outputs/<timestamp>/` on Linux).
+*   **Owner-Only Permissions**: Output directories are created with `0700` permissions and generated CSV files with `0600` permissions on macOS and Linux, and owner-only ACLs on Windows.
+*   **Post-Assessment Cleanup**: Delete the `MigrationPlanner/outputs/` directory once you have exported or archived your assessment reports.
+
 ### Workflow A Outputs: Exchange Online Planner
 
-Once the scan completes, the tool creates a folder in the `/outputs` directory named with the current timestamp (e.g., `/outputs/20240520_143000/`).
+Once the scan completes, the tool creates a timestamped folder inside the per-user `MigrationPlanner/outputs/<timestamp>/` directory.
 
 It contains:
 1.  **User Report (`user_report.csv`)**: A master list of all users, their item counts, and their suggested Batch (e.g., "Batch 1").
@@ -441,7 +447,7 @@ You can also download just the log file via the **"Export logs"** button or the 
 
 ### Workflow B Outputs: Microsoft OneDrive / SharePoint
 
-Once the scan completes, artifacts are saved under `/outputs/<timestamp>/` and can also be exported to a custom location using the **"Export logs"** and **"Export full report"** buttons in the UI:
+Once the scan completes, artifacts are saved under the per-user `MigrationPlanner/outputs/<timestamp>/` directory and can also be exported to a custom location using the **"Export logs"** and **"Export full report"** buttons in the UI:
 
 1.  **Site Report (`site_report_<timestamp>.csv`)**: Site-by-site breakdown of subsites, Document Libraries (`DL Count` and `Failed DL Count` in Shallow Scan), lists, folders, files, corpus size, threshold count (`>500k`), and `Suggested Batch`.
 2.  **Suggested Batch Files (`suggested_batches/`)**: Individual batch CSV files (`Batch1.csv`, `Batch2.csv`, etc.) ready for migration planning.
@@ -453,7 +459,7 @@ Execution logs are written live to `/logs/files_<timestamp>.log`, with each line
 
 ### Workflow C Outputs: Microsoft Teams & Chat Planner
 
-Once the scan completes, the tool creates a folder in the `/outputs` directory named with the current timestamp.
+Once the scan completes, the tool creates a timestamped folder inside the per-user `MigrationPlanner/outputs/<timestamp>/` directory.
 
 It contains:
 1.  **Teams Report (`teams_report_<timestamp>.csv`)**: Master list of analyzed Teams, IDs, channel counts, and assigned migration batch.
