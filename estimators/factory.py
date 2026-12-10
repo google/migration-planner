@@ -73,6 +73,16 @@ class EstimatorFactory:
       )
     return self.cert_token_manager
 
+  def close_cert_token_manager(self):
+    """Closes the SharePoint certificate token manager, if one was created.
+
+    Closing drops the in-memory private key references; a later call to
+    get_cert_token_manager() creates a new manager.
+    """
+    if self.cert_token_manager is not None:
+      self.cert_token_manager.close()
+      self.cert_token_manager = None
+
   def set_id_to_display_name(self, id_to_display_name):
     self.id_to_display_name = (
         id_to_display_name if id_to_display_name is not None else {}

@@ -17,6 +17,7 @@
 import base64
 import json
 import unittest
+from unittest import mock
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
@@ -85,6 +86,27 @@ class CertTokenManagerKeyTest(CertAuthTestBase):
       manager.load_all_certificates()
     with self.assertRaises(cert_auth.CertificateSetupRequired):
       manager.load_or_generate_all_certificates()
+
+  def test_factory_closes_certificate_manager(self):
+    from estimators.factory import EstimatorFactory  # pylint: disable=g-import-not-at-top
+
+    config = mock.Mock(
+        tenant_id=TENANT,
+        client_ids=[CLIENT],
+        client_secrets=["client-secret-value-1"],
+        concurrency=1,
+        retries=1,
+        backoff=1,
+    )
+    factory = EstimatorFactory(config)
+    factory.close_cert_token_manager()  # Nothing created yet.
+    manager = factory.get_cert_token_manager()
+    with mock.patch.object(manager, "close") as close:
+      factory.close_cert_token_manager()
+    close.assert_called_once_with()
+    self.assertIsNone(factory.cert_token_manager)
+    self.assertIsNot(factory.get_cert_token_manager(), manager)
+    factory.close_cert_token_manager()
 
 
 if __name__ == "__main__":
