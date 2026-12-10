@@ -96,6 +96,10 @@ jobs:
             tests.util.dependency_guard_test \
             tests.util.provenance_test \
             tests.util.selector_launch_test \
+            tests.util.file_security_test \
+            tests.util.identifiers_test \
+            tests.util.credential_store_test \
+            tests.files.cert_auth_test \
             -v
 
       - name: Audit this environment's locked pins for known vulnerabilities (pip-audit)
