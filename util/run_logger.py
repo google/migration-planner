@@ -32,6 +32,7 @@ Typical usage from a planner UI:
 from datetime import datetime
 import atexit
 import codecs
+import errno
 import logging
 import os
 import re
@@ -56,6 +57,7 @@ COMPONENT_LOGGER_NAMES = (
 _TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 _FILE_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 _EXPORT_CHUNK_BYTES = 1024 * 1024
+_MAX_LOG_PATH_ATTEMPTS = 10000
 # Planner types become part of a file path, so restrict them to a safe charset.
 _PLANNER_TYPE_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _PLANNER_LOG_FILENAME_RE = re.compile(
@@ -104,22 +106,30 @@ class RunFormatter(logging.Formatter):
 
 
 class _RunFileHandler(logging.StreamHandler):
-  """Append-mode UTF-8 file handler that flushes after every record.
+  """Exclusive-create UTF-8 file handler that flushes after every record.
 
   Unlike logging.FileHandler, a closed handler never re-opens its file, so a
   record racing with end_run() is dropped instead of leaking a file handle.
   """
 
   def __init__(self, path: str) -> None:
-    if os.name == "posix":
-      fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-      try:
-        os.chmod(path, 0o600)
-      except OSError:
-        pass
-      stream = os.fdopen(fd, "a", encoding="utf-8")
-    else:
-      stream = open(path, "a", encoding="utf-8")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(path, flags, 0o600)
+    try:
+      if os.name == "posix":
+        try:
+          os.fchmod(fd, 0o600)
+        except OSError:
+          pass
+      stream = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+      os.close(fd)
+      raise
     super().__init__(stream)
     self.path = path
 
@@ -209,28 +219,35 @@ def detach_component_loggers() -> None:
         comp_logger.setLevel(_saved_component_levels.pop(logger_name))
 
 
-def _unique_log_path(logs_dir: str, planner_type: str) -> str:
-  """Returns {logs_dir}/{planner_type}_{ts}.log, suffixed if the name is taken."""
-  ts = datetime.now().strftime(_FILE_TIMESTAMP_FORMAT)
-  base = os.path.join(logs_dir, f"{planner_type}_{ts}")
-  path = f"{base}.log"
-  suffix = 1
-  while os.path.exists(path):
-    path = f"{base}_{suffix}.log"
-    suffix += 1
-  return path
-
-
 def _open_file_handler(logs_dir: str, planner_type: str) -> _RunFileHandler:
+  if os.path.islink(logs_dir):
+    raise OSError(f"Refusing to create log files in symbolic link directory: {logs_dir}")
   os.makedirs(logs_dir, mode=0o700, exist_ok=True)
+  if os.path.islink(logs_dir):
+    raise OSError(f"Refusing to create log files in symbolic link directory: {logs_dir}")
   if os.name == "posix":
     try:
       os.chmod(logs_dir, 0o700)
     except OSError:
       pass
-  handler = _RunFileHandler(_unique_log_path(logs_dir, planner_type))
-  handler.setFormatter(RunFormatter())
-  return handler
+  ts = datetime.now().strftime(_FILE_TIMESTAMP_FORMAT)
+  base = os.path.join(logs_dir, f"{planner_type}_{ts}")
+  for attempt in range(_MAX_LOG_PATH_ATTEMPTS):
+    candidate = f"{base}.log" if attempt == 0 else f"{base}_{attempt}.log"
+    try:
+      handler = _RunFileHandler(candidate)
+      handler.setFormatter(RunFormatter())
+      return handler
+    except FileExistsError:
+      continue
+    except OSError as err:
+      if err.errno == errno.ELOOP:
+        continue
+      raise
+  raise FileExistsError(
+      f"Could not allocate a unique log file in '{logs_dir}' after "
+      f"{_MAX_LOG_PATH_ATTEMPTS} attempts."
+  )
 
 
 def _create_run_handler(
@@ -328,6 +345,32 @@ def log_exception(message: str, exc_info: ExcInfo) -> None:
   _logger.critical(message, exc_info=exc_info)
 
 
+def _open_export_file(dest_path: str):
+  """Opens dest_path for writing while rejecting symlinks and enforcing 0600 on POSIX."""
+  if os.path.islink(dest_path):
+    raise OSError(
+        f"Refusing to write exported log to symbolic link: {dest_path}"
+    )
+  if os.name == "posix":
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(dest_path, flags, 0o600)
+    try:
+      try:
+        os.fchmod(fd, 0o600)
+      except OSError:
+        pass
+      return os.fdopen(fd, "w", encoding="utf-8", newline="")
+    except Exception:
+      os.close(fd)
+      raise
+  return open(dest_path, "w", encoding="utf-8", newline="")
+
+
 def export_to(dest_path: str, redact_pii: bool = True) -> None:
   """Copies the active run file to dest_path, sanitizing secrets and optionally PII.
 
@@ -345,6 +388,7 @@ def export_to(dest_path: str, redact_pii: bool = True) -> None:
 
   Raises:
     FileNotFoundError: If there is no active run file.
+    OSError: If dest_path is a symbolic link or cannot be opened safely.
   """
   handler = _active_handler
   if not isinstance(handler, _RunFileHandler):
@@ -355,7 +399,7 @@ def export_to(dest_path: str, redact_pii: bool = True) -> None:
 
   with (
       open(handler.path, "rb") as src,
-      open(dest_path, "w", encoding="utf-8", newline="") as dest,
+      _open_export_file(dest_path) as dest,
   ):
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     pending = ""
