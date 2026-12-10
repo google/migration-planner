@@ -225,6 +225,8 @@ def get_cert_paths(tenant_id: str, client_id: str) -> CertificatePaths:
 def describe_certificate(certificate: x509.Certificate) -> CertificateInfo:
   """Returns the public details of a certificate."""
   return CertificateInfo(
+      # Entra ID lists certificates by their SHA-1 thumbprint, so it is kept
+      # as the display identifier next to the SHA-256 fingerprint.
       sha1_thumbprint=certificate.fingerprint(hashes.SHA1()).hex().upper(),
       sha256_thumbprint=certificate.fingerprint(hashes.SHA256()).hex().upper(),
       not_valid_before=certificate.not_valid_before_utc,

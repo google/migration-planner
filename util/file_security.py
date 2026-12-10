@@ -289,6 +289,13 @@ def ensure_within(base_dir: PathLike, target: PathLike) -> Path:
     raise ValueError(f"Path is outside {base}: {target}")
   if os.path.commonpath([str(base), str(resolved)]) != str(base):
     raise ValueError(f"Path is outside {base}: {target}")
+  # Same realpath prefix check as local_storage.get_outputs_dir().
+  base_real = os.path.normpath(os.path.realpath(base_dir))
+  target_real = os.path.normpath(os.path.realpath(target))
+  if target_real != base_real and not target_real.startswith(
+      base_real.rstrip(os.sep) + os.sep
+  ):
+    raise ValueError(f"Path is outside {base}: {target}")
   return resolved
 
 
