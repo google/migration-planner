@@ -37,12 +37,22 @@ import re
 import sys
 import tempfile
 from typing import Any
+import zipfile
 
 from util import _build_info
 from util import dependency_guard
+from util import local_storage
+from util import run_logger
 
 MANIFEST_SCHEMA_VERSION = 1
 MANIFEST_FILENAME = "manifest.json"
+SUPPORT_BUNDLE_LOG_NAME = "logs.log"
+SCAN_MODE_LIVE = "LIVE_GRAPH_API"
+SCAN_MODE_PREFILLED_CSV_BYPASS = "PREFILLED_CSV_BYPASS"
+UNVERIFIED_MANUAL_INPUT_WATERMARK = (
+    "Unverified manual input — counts were loaded from a pre-filled CSV "
+    "rather than a live Microsoft Graph scan."
+)
 PROVENANCE_NOTICE = (
     "Informational support signal only — not cryptographic proof of integrity "
     "or tamper resistance."
@@ -324,31 +334,25 @@ def _sanitize_label(value: str, fallback: str) -> str:
   return fallback
 
 
-def write_provenance_manifest(
-    output_dir: str | Path,
+def build_provenance_manifest(
     *,
     workload: str,
     execution_mode: str,
     source: str,
+    scan_mode: str = SCAN_MODE_LIVE,
+    outputs: list[dict[str, Any]] | None = None,
     dependency_check: dependency_guard.DependencyCheckResult | None = None,
     repo_root: Path | None = None,
     build_info_module: Any = _build_info,
     archival_path: Path | None = None,
-) -> Path:
-  """Writes outputs/<timestamp>/manifest.json atomically and returns its path.
-
-  Never includes credentials, tenant identifiers, user emails, site URLs,
-  uploaded CSV file paths, or local absolute filesystem paths.
-  """
-  root = Path(output_dir).resolve()
-  if not root.is_dir():
-    raise FileNotFoundError(f"Output directory does not exist: {output_dir!r}")
-
+) -> dict[str, Any]:
+  """Builds a provenance manifest dictionary with no secrets, PII, or local paths."""
   dep_result = (
       dependency_check
       if dependency_check is not None
       else dependency_guard.check_dependencies(repo_root=repo_root, use_cache=True)
   )
+  resolved_scan_mode = _sanitize_label(scan_mode, SCAN_MODE_LIVE)
 
   manifest: dict[str, Any] = {
       "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -371,9 +375,47 @@ def write_provenance_manifest(
           "mode": _sanitize_label(execution_mode, "unknown"),
           "source": _sanitize_label(source, "unknown"),
       },
+      "scan_mode": resolved_scan_mode,
       "dependency_check": dep_result.to_dict(),
-      "outputs": hash_output_directory(root),
+      "outputs": list(outputs) if outputs is not None else [],
   }
+  if resolved_scan_mode == SCAN_MODE_PREFILLED_CSV_BYPASS:
+    manifest["watermark"] = UNVERIFIED_MANUAL_INPUT_WATERMARK
+  return manifest
+
+
+def write_provenance_manifest(
+    output_dir: str | Path,
+    *,
+    workload: str,
+    execution_mode: str,
+    source: str,
+    scan_mode: str = SCAN_MODE_LIVE,
+    dependency_check: dependency_guard.DependencyCheckResult | None = None,
+    repo_root: Path | None = None,
+    build_info_module: Any = _build_info,
+    archival_path: Path | None = None,
+) -> Path:
+  """Writes outputs/<timestamp>/manifest.json atomically and returns its path.
+
+  Never includes credentials, tenant identifiers, user emails, site URLs,
+  uploaded CSV file paths, or local absolute filesystem paths.
+  """
+  root = Path(output_dir).resolve()
+  if not root.is_dir():
+    raise FileNotFoundError(f"Output directory does not exist: {output_dir!r}")
+
+  manifest = build_provenance_manifest(
+      workload=workload,
+      execution_mode=execution_mode,
+      source=source,
+      scan_mode=scan_mode,
+      outputs=hash_output_directory(root),
+      dependency_check=dependency_check,
+      repo_root=repo_root,
+      build_info_module=build_info_module,
+      archival_path=archival_path,
+  )
 
   payload = json.dumps(manifest, indent=2) + "\n"
   target_path = root / MANIFEST_FILENAME
@@ -392,6 +434,7 @@ def write_provenance_manifest(
       tmp_file.flush()
       tmp_path = Path(tmp_file.name)
     os.replace(tmp_path, target_path)
+    local_storage.restrict_file_permissions(str(target_path))
   except Exception:
     if tmp_path is not None:
       try:
@@ -401,3 +444,99 @@ def write_provenance_manifest(
     raise
 
   return target_path
+
+
+def export_support_bundle(
+    dest_zip_path: str | Path,
+    *,
+    manifest_path: str | Path | None = None,
+    redact_pii: bool = True,
+    workload: str = "unknown",
+    execution_mode: str = "unknown",
+    source: str = "unknown",
+    scan_mode: str = SCAN_MODE_LIVE,
+    dependency_check: dependency_guard.DependencyCheckResult | None = None,
+    repo_root: Path | None = None,
+    build_info_module: Any = _build_info,
+    archival_path: Path | None = None,
+) -> Path:
+  """Packages sanitized run logs and manifest.json into support_bundle_<ts>.zip.
+
+  Written atomically with owner-only permissions. Uses an existing run's
+  manifest.json when available (preserving output file SHA-256 digests and
+  scan_mode), or generates a fresh metadata snapshot when exported mid-scan
+  or after a failure.
+  """
+  raw_target = Path(dest_zip_path)
+  if raw_target.is_symlink():
+    raise ValueError(f"Refusing to overwrite symlink: {dest_zip_path!r}")
+  target_zip = raw_target.resolve()
+  parent_dir = target_zip.parent
+  if not parent_dir.is_dir():
+    raise FileNotFoundError(
+        f"Destination directory does not exist: {parent_dir!r}"
+    )
+
+  manifest_bytes: bytes | None = None
+  if manifest_path is not None:
+    mpath = Path(manifest_path)
+    if mpath.is_file() and not mpath.is_symlink():
+      try:
+        manifest_bytes = mpath.read_bytes()
+      except OSError:
+        manifest_bytes = None
+
+  if manifest_bytes is None:
+    manifest = build_provenance_manifest(
+        workload=workload,
+        execution_mode=execution_mode,
+        source=source,
+        scan_mode=scan_mode,
+        outputs=[],
+        dependency_check=dependency_check,
+        repo_root=repo_root,
+        build_info_module=build_info_module,
+        archival_path=archival_path,
+    )
+    manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+
+  tmp_log: Path | None = None
+  tmp_zip: Path | None = None
+  try:
+    with tempfile.NamedTemporaryFile(
+        mode="wb",
+        dir=parent_dir,
+        prefix=".bundle_log_",
+        suffix=".tmp",
+        delete=False,
+    ) as log_fh:
+      tmp_log = Path(log_fh.name)
+    run_logger.export_to(str(tmp_log), redact_pii=redact_pii)
+
+    with tempfile.NamedTemporaryFile(
+        mode="wb",
+        dir=parent_dir,
+        prefix=".support_bundle_",
+        suffix=".tmp",
+        delete=False,
+    ) as zip_fh:
+      tmp_zip = Path(zip_fh.name)
+
+    with zipfile.ZipFile(
+        tmp_zip, mode="w", compression=zipfile.ZIP_DEFLATED
+    ) as zf:
+      zf.write(tmp_log, arcname=SUPPORT_BUNDLE_LOG_NAME)
+      zf.writestr(MANIFEST_FILENAME, manifest_bytes)
+
+    os.replace(tmp_zip, target_zip)
+    tmp_zip = None
+    local_storage.restrict_file_permissions(str(target_zip))
+  finally:
+    for leftover in (tmp_log, tmp_zip):
+      if leftover is not None:
+        try:
+          leftover.unlink(missing_ok=True)
+        except OSError:
+          pass
+
+  return target_zip

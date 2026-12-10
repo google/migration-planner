@@ -22,17 +22,24 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import types
 import unittest
+from unittest import mock
+import zipfile
 
 import pandas as pd
 
+from ui import utils as ui_utils
+from ui.exchange_online_ui import MigrationEstimatorTool
 from ui.files_ui import FileMigrationEstimatorTool
 from util import dependency_guard
 from util import provenance
+from util import redactor
+from util import run_logger
 from util.utils import ScanConfig
 
 
@@ -273,6 +280,8 @@ class ProvenanceTest(unittest.TestCase):
           "mode": "live_scan",
           "source": "tenant",
       })
+      self.assertEqual(data["scan_mode"], provenance.SCAN_MODE_LIVE)
+      self.assertNotIn("watermark", data)
       self.assertEqual(data["dependency_check"]["status"], "ok")
       self.assertEqual(len(data["outputs"]), 1)
       self.assertEqual(data["outputs"][0]["path"], "user_report_20261209_180000.csv")
@@ -356,6 +365,186 @@ class ProvenanceTest(unittest.TestCase):
       self.assertEqual(
           parsed["siteUrls"], ["https://contoso.sharepoint.com/sites/eng"]
       )
+
+  def test_write_manifest_stamps_prefilled_csv_bypass_and_watermark(self):
+    with tempfile.TemporaryDirectory() as td:
+      out_dir = Path(td) / "outputs" / "20261210_120000"
+      out_dir.mkdir(parents=True)
+      (out_dir / "user_report.csv").write_text(
+          "Email Id,Email Count\nalice@contoso.com,10\n", encoding="utf-8"
+      )
+
+      manifest_path = provenance.write_provenance_manifest(
+          out_dir,
+          workload="exchange_online",
+          execution_mode="csv_recalculate",
+          source="csv",
+          scan_mode=provenance.SCAN_MODE_PREFILLED_CSV_BYPASS,
+          dependency_check=self._ok_dep_result(),
+      )
+      data = json.loads(manifest_path.read_text(encoding="utf-8"))
+      self.assertEqual(
+          data["scan_mode"], provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+      )
+      self.assertIn("unverified manual input", data["watermark"].lower())
+
+  def test_export_support_bundle_packages_redacted_logs_and_existing_manifest(self):
+    redactor.clear_registered()
+    run_logger.end_run()
+    redactor.register_secret("top-secret-client-val")
+    try:
+      with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        logs_dir = base / "logs"
+        out_dir = base / "outputs"
+        out_dir.mkdir()
+        (out_dir / "user_report.csv").write_text(
+            "Email Id,Email Count\nalice@contoso.com,42\n", encoding="utf-8"
+        )
+        manifest_path = provenance.write_provenance_manifest(
+            out_dir,
+            workload="exchange_online",
+            execution_mode="csv_recalculate",
+            source="csv",
+            scan_mode=provenance.SCAN_MODE_PREFILLED_CSV_BYPASS,
+            dependency_check=self._ok_dep_result(),
+        )
+        bundle_path = base / "support_bundle_20261210_120000.zip"
+        with mock.patch.object(run_logger, "LOGS_DIR", str(logs_dir)):
+          run_logger.start_run("exchange")
+          run_logger.log(
+              "Token top-secret-client-val for alice@contoso.onmicrosoft.com"
+          )
+          result_path = provenance.export_support_bundle(
+              bundle_path,
+              manifest_path=manifest_path,
+              redact_pii=True,
+          )
+          run_logger.end_run()
+
+        self.assertEqual(result_path, bundle_path.resolve())
+        self.assertTrue(bundle_path.is_file())
+        if os.name == "posix":
+          self.assertEqual(stat.S_IMODE(bundle_path.stat().st_mode), 0o600)
+        # No leftover temporary files.
+        self.assertEqual(
+            [p.name for p in base.iterdir() if p.name.endswith(".tmp")], []
+        )
+
+        with zipfile.ZipFile(bundle_path, "r") as zf:
+          self.assertEqual(
+              sorted(zf.namelist()),
+              [provenance.SUPPORT_BUNDLE_LOG_NAME, provenance.MANIFEST_FILENAME],
+          )
+          log_text = zf.read(provenance.SUPPORT_BUNDLE_LOG_NAME).decode("utf-8")
+          manifest_data = json.loads(
+              zf.read(provenance.MANIFEST_FILENAME).decode("utf-8")
+          )
+
+        self.assertNotIn("top-secret-client-val", log_text)
+        self.assertNotIn("alice@contoso.onmicrosoft.com", log_text)
+        self.assertIn("<SECRET>", log_text)
+        self.assertIn("<USER>", log_text)
+        self.assertEqual(
+            manifest_data["scan_mode"],
+            provenance.SCAN_MODE_PREFILLED_CSV_BYPASS,
+        )
+        self.assertIn("unverified manual input", manifest_data["watermark"].lower())
+        self.assertEqual(len(manifest_data["outputs"]), 1)
+        self.assertEqual(manifest_data["outputs"][0]["path"], "user_report.csv")
+    finally:
+      run_logger.end_run()
+      redactor.clear_registered()
+
+  def test_export_support_bundle_synthesizes_manifest_and_blocks_symlink(self):
+    run_logger.end_run()
+    try:
+      with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        logs_dir = base / "logs"
+        bundle_path = base / "support_bundle_midscan.zip"
+        with mock.patch.object(run_logger, "LOGS_DIR", str(logs_dir)):
+          run_logger.start_run("files")
+          run_logger.log("Mid-scan diagnostic entry")
+          provenance.export_support_bundle(
+              bundle_path,
+              manifest_path=None,
+              redact_pii=True,
+              workload="files",
+              execution_mode="shallow_scan",
+              source="tenant",
+              scan_mode=provenance.SCAN_MODE_LIVE,
+              dependency_check=self._ok_dep_result(),
+          )
+
+          # Symlink target must be rejected.
+          outside = base / "outside.zip"
+          outside.write_bytes(b"keep")
+          sym_target = base / "link.zip"
+          try:
+            os.symlink(outside, sym_target)
+          except (OSError, NotImplementedError):
+            sym_target = None
+          if sym_target is not None:
+            with self.assertRaises(ValueError):
+              provenance.export_support_bundle(
+                  sym_target, dependency_check=self._ok_dep_result()
+              )
+            self.assertEqual(outside.read_bytes(), b"keep")
+
+          run_logger.end_run()
+
+        with zipfile.ZipFile(bundle_path, "r") as zf:
+          manifest_data = json.loads(
+              zf.read(provenance.MANIFEST_FILENAME).decode("utf-8")
+          )
+        self.assertEqual(manifest_data["execution"]["workload"], "files")
+        self.assertEqual(manifest_data["scan_mode"], provenance.SCAN_MODE_LIVE)
+        self.assertEqual(manifest_data["outputs"], [])
+    finally:
+      run_logger.end_run()
+
+  def test_exchange_prefilled_csv_sets_bypass_scan_mode(self):
+    with tempfile.TemporaryDirectory() as td:
+      csv_path = Path(td) / "prefilled.csv"
+      pd.DataFrame([
+          {"Email Id": "alice@contoso.com", "Email Count": 120},
+      ]).to_csv(csv_path, index=False)
+
+      stub = MigrationEstimatorTool.__new__(MigrationEstimatorTool)
+      logs: list[str] = []
+      stub.log_msg = logs.append
+      stub.ui_update = mock.Mock()
+
+      cfg = ScanConfig(
+          tenant_id="",
+          client_ids=[],
+          client_secrets=[],
+          user_source="csv",
+          csv_path=str(csv_path),
+          scan_email=True,
+          scan_contact=False,
+          scan_calendar=False,
+          scan_encrypted_email=False,
+          scan_in_place_archives=False,
+          scan_shared_mail_boxes=False,
+          scan_group_mail_boxes=False,
+      )
+      stub._resolve_target_users(cfg, manager=None)
+      self.assertEqual(
+          stub._last_scan_mode, provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+      )
+      self.assertTrue(
+          any(provenance.SCAN_MODE_PREFILLED_CSV_BYPASS in line for line in logs)
+      )
+
+  def test_render_unverified_input_banner_displays_watermark(self):
+    fake_ctk = mock.Mock()
+    ui_utils.render_unverified_input_banner(mock.Mock(), fake_ctk)
+    fake_ctk.CTkFrame.assert_called_once()
+    fake_ctk.CTkLabel.assert_called_once()
+    label_text = fake_ctk.CTkLabel.call_args.kwargs["text"]
+    self.assertIn("Unverified manual input", label_text)
 
 
 if __name__ == "__main__":

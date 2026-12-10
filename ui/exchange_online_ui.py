@@ -399,6 +399,9 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           text_color=COLOR_TEXT_SUB,
       ).pack(anchor="w", padx=10, pady=(0, 10))
 
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+        ui_utils.render_unverified_input_banner(self.view_results, ctk)
+
       # Cards
       card_frame = ctk.CTkFrame(self.view_results, fg_color="transparent")
       card_frame.pack(fill="x", pady=10)
@@ -1462,6 +1465,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
       # 1. Preparation
       config = self._get_scan_configuration()
+      self._last_manifest_path = None
+      self._provenance_workload = "exchange_online"
+      self._last_execution_mode = "live_scan"
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
 
       # 2. Authentication
       manager = self._authenticate_if_needed(config)
@@ -1729,6 +1737,25 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       self._last_execution_mode = (
           "csv_delta_scan" if scanning_required else "csv_recalculate"
       )
+      used_prefilled_counts = (
+          (config.scan_email and have_email)
+          or (config.scan_encrypted_email and have_encrypted_email)
+          or (config.scan_contact and have_contact)
+          or (config.scan_calendar and have_calendar)
+          or (config.scan_in_place_archives and have_in_place_archives)
+          or (config.scan_shared_mail_boxes and have_shared_mails)
+          or (config.scan_group_mail_boxes and have_group_mailboxes)
+      )
+      self._last_scan_mode = (
+          provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+          if used_prefilled_counts
+          else provenance.SCAN_MODE_LIVE
+      )
+      if used_prefilled_counts:
+        self.log_msg(
+            f"Scan provenance: {self._last_scan_mode} "
+            f"({provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK})"
+        )
       if scanning_required:
         self.log_msg("Delta Scan required. Resolving User IDs...")
         all_users = self._resolve_from_csv(manager, users_to_resolve)
@@ -2584,16 +2611,22 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       local_storage.restrict_file_permissions(batch_path)
 
     exec_mode = (
-        getattr(self, "_last_execution_mode", "live_scan")
+        self.__dict__.get("_last_execution_mode", "live_scan")
         if config.user_source == "csv"
         else "live_scan"
     )
+    scan_mode = (
+        self.__dict__.get("_last_scan_mode", provenance.SCAN_MODE_LIVE)
+        if config.user_source == "csv"
+        else provenance.SCAN_MODE_LIVE
+    )
     try:
-      provenance.write_provenance_manifest(
+      self._last_manifest_path = provenance.write_provenance_manifest(
           output_dir,
           workload="exchange_online",
           execution_mode=exec_mode,
           source=config.user_source,
+          scan_mode=scan_mode,
       )
       self.log_msg(
           "Provenance manifest written to:"
@@ -2604,6 +2637,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
 
     result_data = {
+        "scan_mode": scan_mode,
         "total_users": len(df),
         "total_emails": stats["emails"],
         "total_encrypted_emails": stats.get("encrypted_emails", 0),

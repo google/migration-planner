@@ -5,6 +5,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from util import provenance
 from util import run_logger
 from util.constants import *
 
@@ -521,33 +522,53 @@ def build_large_resource_limit_input(self, ctk, min_val=2, max_val=10, increment
   ).pack(anchor="w", padx=20, pady=(0, 15))
 
 
+def render_unverified_input_banner(parent, ctk_mod) -> None:
+  """Renders a watermark banner when results rely on pre-filled CSV counts."""
+  banner = ctk_mod.CTkFrame(
+      parent,
+      fg_color="#FEF7E0",
+      border_color=COLOR_P90_BATCH,
+      border_width=1,
+      corner_radius=8,
+  )
+  banner.pack(fill="x", padx=10, pady=(0, 10))
+  ctk_mod.CTkLabel(
+      banner,
+      text=f"⚠️ {provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK}",
+      font=FONT_BODY_BOLD,
+      text_color=COLOR_TEXT_MAIN,
+      justify="left",
+      wraplength=850,
+  ).pack(anchor="w", padx=12, pady=8)
+
+
 class LogControlsMixin:
-  """Shared footer log export, PII-redaction toggle, and cleanup controls."""
+  """Shared footer support-bundle export, PII-redaction toggle, and cleanup controls."""
 
   def _init_log_controls_state(self):
     self.redact_pii_on_export = ctk.BooleanVar(value=True)
 
   def _clear_log_footer_controls(self):
     for attr in ("btn_export_logs", "chk_redact_pii", "btn_cleanup_data"):
-      widget = getattr(self, attr, None)
+      widget = self.__dict__.get(attr)
       if widget is not None:
         widget.destroy()
         setattr(self, attr, None)
 
   def _mount_export_log_controls(self):
-    if not hasattr(self, "redact_pii_on_export"):
+    if "redact_pii_on_export" not in self.__dict__:
       self._init_log_controls_state()
 
     self.btn_export_logs = ctk.CTkButton(
         self.footer,
-        text="Export logs",
-        command=self.export_logs,
+        text="Export Support Bundle",
+        command=self.export_support_bundle,
         fg_color=COLOR_TONAL_BG,
         text_color=COLOR_TONAL_TEXT,
         hover_color=COLOR_TONAL_HOVER,
         border_width=0,
         font=FONT_BODY_BOLD,
-        width=120,
+        width=185,
         height=40,
         corner_radius=20,
     )
@@ -609,29 +630,45 @@ class LogControlsMixin:
           parent=self,
       )
 
-  def export_logs(self):
-    """Exports logs accumulated so far asynchronously and non-disruptively."""
+  def export_support_bundle(self):
+    """Exports a support_bundle_<ts>.zip (sanitized logs + manifest.json) off the UI thread."""
     try:
       ts = datetime.now().strftime("%Y%m%d_%H%M%S")
       f = filedialog.asksaveasfilename(
           parent=self,
-          initialfile=f"logs_{ts}.log",
-          defaultextension=".log",
-          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
+          initialfile=f"support_bundle_{ts}.zip",
+          defaultextension=".zip",
+          filetypes=[("Support Bundle", "*.zip"), ("All Files", "*.*")],
       )
       if not f:
         return
 
-      redact_var = getattr(self, "redact_pii_on_export", None)
+      redact_var = self.__dict__.get("redact_pii_on_export")
       redact_pii = True if redact_var is None else bool(redact_var.get())
+      manifest_path = self.__dict__.get("_last_manifest_path")
+      workload = self.__dict__.get("_provenance_workload", "unknown")
+      execution_mode = self.__dict__.get("_last_execution_mode", "unknown")
+      source = self.__dict__.get("_last_source", "unknown")
+      scan_mode = self.__dict__.get("_last_scan_mode", provenance.SCAN_MODE_LIVE)
 
-      # Logs are flushed to the live run file per line; copy it off the UI thread.
-      def _write_logs_to_disk():
+      def _write_bundle_to_disk():
         try:
-          run_logger.export_to(f, redact_pii=redact_pii)
+          provenance.export_support_bundle(
+              f,
+              manifest_path=manifest_path,
+              redact_pii=redact_pii,
+              workload=workload,
+              execution_mode=execution_mode,
+              source=source,
+              scan_mode=scan_mode,
+          )
         except Exception as e:
-          self.log_msg(f"Failed to export logs to {f}: {e}")
+          self.log_msg(f"Failed to export support bundle to {f}: {e}")
 
-      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
+      threading.Thread(target=_write_bundle_to_disk, daemon=True).start()
     except Exception as e:
-      self.log_msg(f"Error initiating log export: {e}")
+      self.log_msg(f"Error initiating support bundle export: {e}")
+
+  def export_logs(self):
+    """Backward-compatible alias for export_support_bundle."""
+    return self.export_support_bundle()

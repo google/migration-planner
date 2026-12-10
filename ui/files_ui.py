@@ -805,8 +805,20 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       self.factory = EstimatorFactory(config, logger=self.log_msg, stop_event=self.stop_scan_event, id_to_display_name=id_to_display)
       
       self.skipped_actual_scan = False
+      self._last_manifest_path = None
+      self._provenance_workload = "files"
+      self._last_execution_mode = "shallow_scan" if config.shallow_scan else "deep_scan"
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
       file_metrics = self._try_get_metrics_from_csv_report(config)
       loaded_from_csv_report = file_metrics is not None
+      if loaded_from_csv_report:
+        self._last_execution_mode = "csv_recalculate"
+        self._last_scan_mode = provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+        self.log_msg(
+            f"Scan provenance: {self._last_scan_mode} "
+            f"({provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK})"
+        )
       failures = []
       if file_metrics is None:
         manager = self.factory.get_manager()
@@ -1102,16 +1114,23 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
       if loaded_from_csv_report:
         exec_mode = "csv_recalculate"
+        scan_mode = provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
       elif is_shallow_mode:
         exec_mode = "shallow_scan"
+        scan_mode = provenance.SCAN_MODE_LIVE
       else:
         exec_mode = "deep_scan"
+        scan_mode = provenance.SCAN_MODE_LIVE
+      self._last_execution_mode = exec_mode
+      self._last_scan_mode = scan_mode
+      file_metrics["scan_mode"] = scan_mode
       try:
-        provenance.write_provenance_manifest(
+        self._last_manifest_path = provenance.write_provenance_manifest(
             output_dir,
             workload="files",
             execution_mode=exec_mode,
             source=config.user_source,
+            scan_mode=scan_mode,
         )
         self.log_msg(
             "Provenance manifest written to:"
@@ -1457,6 +1476,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               font=FONT_BODY_BOLD,
               text_color=COLOR_TEXT_MAIN,
           ).pack(anchor="w", padx=10, pady=(0, 10))
+
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+          ui_utils.render_unverified_input_banner(self.view_results, ctk)
 
       rec_text = shallow_ui_helpers.get_large_resource_banner_text(self, data)
       if rec_text:
@@ -1956,6 +1978,12 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           ("Large Resource Count (Entities with >500k items)", data.get("tenantLevelLargeResourceCount", 0)),
           ("Total Scan Runtime", data.get("total_runtime", "N/A"))
       ])
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+        summary_rows.append((
+            "Scan Provenance",
+            f"{provenance.SCAN_MODE_PREFILLED_CSV_BYPASS} - "
+            f"{provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK}",
+        ))
       
       for label, val in summary_rows:
           writer.writerow([label, val])

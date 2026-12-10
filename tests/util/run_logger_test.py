@@ -22,6 +22,7 @@ import unittest
 from unittest import mock
 
 import ui.utils as ui_utils
+from util import provenance
 from util import redactor
 from util import run_logger
 
@@ -352,11 +353,23 @@ class RunLoggerTest(unittest.TestCase):
         self.assertIsNotNone(inst.btn_cleanup_data)
 
         with (
-            mock.patch.object(ui_utils.filedialog, "asksaveasfilename", return_value="/tmp/out.log"),
-            mock.patch.object(run_logger, "export_to") as mock_export,
+            mock.patch.object(
+                ui_utils.filedialog,
+                "asksaveasfilename",
+                return_value="/tmp/support_bundle.zip",
+            ),
+            mock.patch.object(provenance, "export_support_bundle") as mock_export,
         ):
-          inst.export_logs()
-          mock_export.assert_called_once_with("/tmp/out.log", redact_pii=True)
+          inst.export_support_bundle()
+          mock_export.assert_called_once_with(
+              "/tmp/support_bundle.zip",
+              manifest_path=None,
+              redact_pii=True,
+              workload="unknown",
+              execution_mode="unknown",
+              source="unknown",
+              scan_mode=provenance.SCAN_MODE_LIVE,
+          )
 
         with (
             mock.patch.object(ui_utils.messagebox, "askyesno", return_value=True),
