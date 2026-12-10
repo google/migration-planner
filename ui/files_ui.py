@@ -13,6 +13,8 @@ import threading
 from util.monitoring import ResourceMonitor
 from estimators.factory import EstimatorFactory
 from util.enums import FailureType
+from util import local_storage
+from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
 from util import run_logger
 import json
 import pandas as pd
@@ -774,13 +776,19 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       failures = []
       if file_metrics is None:
         manager = self.factory.get_manager()
+        site_scope = (
+            ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))
+            if getattr(config, "csv_path", None)
+            else "Sites.Read.All"
+        )
         manager.authenticate_all(
             self.log_msg,
-            required_scopes=[
+            required_scopes=[site_scope],
+            allowed_scopes={
                 "Sites.Read.All",
-                "Files.Read.All",
+                "Sites.Selected",
                 "LicenseAssignment.Read.All",
-            ],
+            },
         )
         if config.shallow_scan:
           estimator = self.factory.get_shallow_files_estimator(
@@ -958,8 +966,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       
       ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      output_dir = os.path.join("outputs", ts)
-      os.makedirs(output_dir, exist_ok=True)
+      output_dir = local_storage.get_outputs_dir(ts)
       
       report_path = os.path.join(output_dir, f"site_report_{ts}.csv")
 
@@ -1010,15 +1017,18 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         df_output.drop(columns=["Resource Count"], inplace=True)
       
       df_output.to_csv(report_path, index=False)
+      local_storage.restrict_file_permissions(report_path)
       
-      batches_dir = os.path.join(output_dir, "suggested_batches")
-      os.makedirs(batches_dir, exist_ok=True)
+      batches_dir = local_storage.ensure_private_dir(
+          os.path.join(output_dir, "suggested_batches")
+      )
 
       # Export AMR map if available
       if "folderAmrBatchSplit" in file_metrics and file_metrics["folderAmrBatchSplit"]:
           amr_path = os.path.join(batches_dir, "depth_report.csv")
           amr_df = pd.DataFrame(file_metrics["folderAmrBatchSplit"])
           amr_df.to_csv(amr_path, index=False)
+          local_storage.restrict_file_permissions(amr_path)
           self.log_msg(f"Depth report exported to: {amr_path}")
       
       def _build_entity_export(rows):
@@ -1039,6 +1049,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           safe_name = batch.replace(" ", "")
           batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
           batch_export.to_csv(batch_path, index=False)
+          local_storage.restrict_file_permissions(batch_path)
 
       # Sites with >500k-item entities are planned into regular batches above and
       # additionally listed here, since those entities must be split before migration.
@@ -1048,8 +1059,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             batches_dir, shallow_ui_helpers.DEEP_SCAN_RECOMMENDED_FILENAME
         )
         _build_entity_export(df_output[deep_scan_mask]).to_csv(deep_scan_path, index=False)
+        local_storage.restrict_file_permissions(deep_scan_path)
         self.log_msg(f"Deep Scan recommended sites exported to: {deep_scan_path}")
       
+      self.log_msg(TEARDOWN_REMINDER)
       self.ui_update("phase_status", source="plan_generation", status="complete")
       time.sleep(2)
       self.ui_update("complete", data=file_metrics)
@@ -2202,9 +2215,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
 if __name__ == "__main__":
   """Application entry point."""
-  import urllib3
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+  from util.tls import configure_os_truststore
+
+  configure_os_truststore()
 
   # Configure High DPI scaling if necessary (Windows)
   try:

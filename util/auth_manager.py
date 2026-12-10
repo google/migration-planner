@@ -14,20 +14,19 @@
 
 """Decoupled OAuth2 credential rotation and token validation handlers."""
 
-import base64
-import json
 import logging
 import queue
 import threading
 import time
 import types
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Sequence
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from util import redactor
 from util.constants import TOKEN_URL_TEMPLATE
+from util.scope_validator import ScopeSpec, ScopeValidationResult, decode_jwt_roles, validate_token_roles
 
 
 logger = logging.getLogger(__name__)
@@ -118,11 +117,18 @@ class TokenManager:
 
     return session
 
-  def authenticate_all(self, current_logger: Callable[[str], None] = None, required_scopes: list[str] | None = None) -> None:   # backward compatibility
+  def authenticate_all(
+      self,
+      current_logger: Callable[[str], None] = None,
+      required_scopes: Sequence[ScopeSpec] | None = None,
+      allowed_scopes: Iterable[str] | None = None,
+      confirm_overprivileged: Callable[[str, set[str]], bool] | None = None,
+  ) -> list[ScopeValidationResult]:   # backward compatibility
     """Authenticates all configured applications and validates scopes."""
     self.log_msg("info", f"Signing in {len(self.apps)} app(s) to Microsoft Entra ID...", current_logger)
     url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    validation_results: list[ScopeValidationResult] = []
 
     for client_id, client_secret in self.apps:
       data = {
@@ -150,25 +156,77 @@ class TokenManager:
             # Critical: "client_secret" stripped to prevent exposure.
         }
 
-        if required_scopes:
-          try:
-            payload_part = token.split(".")[1]
-            payload_part += "=" * (-len(payload_part) % 4)
-            decoded_bytes = base64.urlsafe_b64decode(payload_part)
-            payload = json.loads(decoded_bytes)
+        strict_check = bool(required_scopes or allowed_scopes is not None)
+        validation_result: ScopeValidationResult | None = None
+        try:
+          granted_roles = decode_jwt_roles(token)
+          validation_result = validate_token_roles(
+              granted_roles=granted_roles,
+              required_scopes=required_scopes,
+              allowed_roles=allowed_scopes,
+          )
+          validation_results.append(validation_result)
 
-            granted_roles = set(payload.get("roles", []))
-            missing = [
-                scope for scope in required_scopes if scope not in granted_roles
-            ]
-            if missing:
-              raise ValueError(
-                  f"Missing required permissions for App {client_id[:5]}: "
-                  f"{', '.join(missing)}"
+          roles_summary = (
+              ", ".join(sorted(granted_roles)) if granted_roles else "(none)"
+          )
+          self.log_msg(
+              "info",
+              f"App {client_id[:5]}...: effective Graph roles: {roles_summary}",
+              current_logger,
+          )
+
+          if validation_result.missing_requirements:
+            raise ValueError(
+                f"Missing required permissions for App {client_id[:5]}: "
+                f"{', '.join(validation_result.missing_requirements)}"
+            )
+
+          for warn_msg in validation_result.higher_than_needed_warnings:
+            self.log_msg(
+                "warning",
+                f"[WARNING] App {client_id[:5]}...: {warn_msg}",
+                current_logger,
+            )
+
+          for rbac_role in validation_result.rbac_fallback_roles:
+            self.log_msg(
+                "warning",
+                f"[WARNING] App {client_id[:5]}...: '{rbac_role}' is not in "
+                "the token's tenant-wide roles claim. Continuing under the "
+                "assumption that Exchange Online RBAC for Applications is "
+                "configured; mailbox access will be verified on API calls.",
+                current_logger,
+            )
+
+          if validation_result.unexpected_roles:
+            extra_list = ", ".join(sorted(validation_result.unexpected_roles))
+            high_priv_note = ""
+            if validation_result.high_privilege_roles:
+              hp_list = ", ".join(
+                  sorted(validation_result.high_privilege_roles)
               )
-          except Exception as error:
+              high_priv_note = f" High-privilege roles detected: {hp_list}."
+            self.log_msg(
+                "warning",
+                f"[WARNING] App {client_id[:5]}...: token includes permissions "
+                f"outside the required set for this scan mode: {extra_list}."
+                f"{high_priv_note} Use a dedicated App Registration per "
+                "workload/mode.",
+                current_logger,
+            )
+            if confirm_overprivileged is not None and not confirm_overprivileged(
+                client_id, validation_result.unexpected_roles
+            ):
+              raise ValueError(
+                  f"Scan cancelled by user due to extra permissions on App "
+                  f"{client_id[:5]}: {extra_list}"
+              )
+        except Exception as error:
+          if strict_check or isinstance(error, ValueError) and "Missing required permissions" in str(error):
             self.log_msg("error", f"Token verification failed: {error}", current_logger)
             raise
+          logger.debug("Skipping JWT role decode for non-JWT token: %s", error)
 
         self.tokens.append(token_data)
         for _ in range(self.concurrency):
@@ -199,6 +257,8 @@ class TokenManager:
         raise ConnectionError(
             f"Authentication failed. Verify credentials.{error_summary}"
         ) from error
+
+    return validation_results
 
   def refresh_token_data(self, token_data: dict[str, Any], current_logger: Callable[[str], None] = None) -> bool:    # backward compatibility
     """Attempts explicit inline re-acquisition using isolated private secrets."""

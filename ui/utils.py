@@ -1,5 +1,4 @@
 from datetime import datetime
-import os
 import threading
 from tkinter import filedialog, messagebox
 
@@ -470,11 +469,11 @@ class LogControlsMixin:
     self.btn_cleanup_data.pack(side="left", padx=(25, 0), pady=15)
 
   def cleanup_local_data(self):
-    """Deletes local run logs and temporary audit logs after confirmation."""
+    """Deletes local run logs after confirmation."""
     confirmed = messagebox.askyesno(
         title="Clean Up Local Logs",
         message=(
-            "Remove local run log files and temporary audit logs?\n"
+            "Remove local run log files?\n"
             "Exported CSV reports and SharePoint authentication certificates "
             "will not be deleted."
         ),
@@ -483,11 +482,7 @@ class LogControlsMixin:
     if not confirmed:
       return
     try:
-      counts = run_logger.cleanup_local_data(
-          extra_files=(
-              os.path.abspath(os.path.join("outputs", "audit_events.jsonl")),
-          )
-      )
+      counts = run_logger.cleanup_local_data()
       messagebox.showinfo(
           title="Cleanup Complete",
           message=f"Removed {counts['log_files']} local log file(s).",

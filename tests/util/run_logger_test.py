@@ -364,10 +364,7 @@ class RunLoggerTest(unittest.TestCase):
             mock.patch.object(run_logger, "cleanup_local_data", return_value={"log_files": 2, "cache_dirs": 0}) as mock_cleanup,
         ):
           inst.cleanup_local_data()
-          _, cleanup_kwargs = mock_cleanup.call_args
-          self.assertNotIn("cache_dirs", cleanup_kwargs)
-          self.assertEqual(len(cleanup_kwargs["extra_files"]), 1)
-          self.assertTrue(cleanup_kwargs["extra_files"][0].endswith(os.path.join("outputs", "audit_events.jsonl")))
+          mock_cleanup.assert_called_once_with()
 
         inst._clear_log_footer_controls()
         self.assertIsNone(inst.btn_export_logs)

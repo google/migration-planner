@@ -18,6 +18,7 @@ import urllib.parse
 import webbrowser
 
 from util.connectors import TokenManager, UrlInvoker
+from util import local_storage
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
 from util.constants import *
@@ -25,7 +26,8 @@ from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
 from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculate_batch_duration
 from util.enums import FailureType
-from util import redactor, run_logger
+from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util import run_logger
 
 class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
   """Main Application Class for Migration Planner."""
@@ -1639,30 +1641,72 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         raise Exception("Missing Credentials for Hierarchical Scan.")
 
       # Determine scopes based on what is missing
-      required_scopes = ["User.Read.All"]
-      if (config.scan_email and not have_email) or (config.scan_encrypted_email and not have_encrypted_email):
-        required_scopes.append("Mail.Read")
+      required_scopes: list[Any] = ["User.Read.All"]
+      allowed_scopes: set[str] = {"User.Read.All"}
+
+      needs_encrypted_email = (
+          config.scan_encrypted_email and not have_encrypted_email
+      )
+      needs_standard_email = (config.scan_email and not have_email) or (
+          config.scan_shared_mail_boxes and not have_shared_mails
+      )
+      if needs_encrypted_email:
+        required_scopes.append(
+            ScopeRequirement(
+                "Mail.Read",
+                alternatives=("Mail.ReadWrite",),
+                rbac_fallback_allowed=True,
+            )
+        )
+        allowed_scopes.update({"Mail.Read", "Mail.ReadBasic.All"})
+      elif needs_standard_email:
+        required_scopes.append(
+            ScopeRequirement(
+                "Mail.ReadBasic.All",
+                alternatives=("Mail.Read", "Mail.ReadWrite"),
+                rbac_fallback_allowed=True,
+            )
+        )
+        allowed_scopes.update({"Mail.ReadBasic.All", "Mail.Read"})
+
       if config.scan_contact and not have_contact:
         required_scopes.append("Contacts.Read")
+        allowed_scopes.add("Contacts.Read")
       if config.scan_calendar and not have_calendar:
         required_scopes.append("Calendars.Read")
+        allowed_scopes.add("Calendars.Read")
       if config.scan_shared_mail_boxes and not have_shared_mails:
         required_scopes.append("MailboxSettings.Read")
-        if not ((config.scan_email and not have_email) or (config.scan_encrypted_email and not have_encrypted_email)):          # If Email Scan is disabled then add Mail.Read as otherwise Mail.Read is already added
-          required_scopes.append("Mail.Read")
+        allowed_scopes.add("MailboxSettings.Read")
       if config.scan_in_place_archives and not have_in_place_archives:
         required_scopes.append("MailboxFolder.Read.All")
+        allowed_scopes.add("MailboxFolder.Read.All")
       if config.scan_group_mail_boxes and not have_group_mailboxes:
         required_scopes.append("Group.Read.All")
+        allowed_scopes.add("Group.Read.All")
 
-      manager.authenticate_all(self.log_msg, required_scopes=required_scopes)
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=required_scopes,
+          allowed_scopes=allowed_scopes,
+      )
       if one_token_per_app_manager:
-        aux_scopes = ["User.Read.All"]
+        aux_scopes: list[Any] = ["User.Read.All"]
         if config.scan_in_place_archives and not have_in_place_archives:
           aux_scopes.append("MailboxFolder.Read.All")
         if config.scan_email and config.recursive_email_scan and not have_email:
-          aux_scopes.append("Mail.Read")
-        one_token_per_app_manager.authenticate_all(self.log_msg, required_scopes=aux_scopes)
+          aux_scopes.append(
+              ScopeRequirement(
+                  "Mail.ReadBasic.All",
+                  alternatives=("Mail.Read", "Mail.ReadWrite"),
+                  rbac_fallback_allowed=True,
+              )
+          )
+        one_token_per_app_manager.authenticate_all(
+            self.log_msg,
+            required_scopes=aux_scopes,
+            allowed_scopes=allowed_scopes,
+        )
     else:
       self.log_msg(
           "Skipping Authentication (All required data present in CSV)."
@@ -2502,15 +2546,16 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     df_output = df_output[final_columns]
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join("outputs", ts)
-    os.makedirs(output_dir, exist_ok=True)
+    output_dir = local_storage.get_outputs_dir(ts)
 
     report_path = os.path.join(output_dir, f"user_report_{ts}.csv")
 
     df_output.to_csv(report_path, index=False)
+    local_storage.restrict_file_permissions(report_path)
 
-    batches_dir = os.path.join(output_dir, "suggested batches")
-    os.makedirs(batches_dir, exist_ok=True)
+    batches_dir = local_storage.ensure_private_dir(
+        os.path.join(output_dir, "suggested batches")
+    )
 
     unique_batches = df_output["Suggested Batch"].unique()
     for batch in unique_batches:
@@ -2523,6 +2568,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       safe_name = batch.replace(" ", "")
       batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
       batch_export.to_csv(batch_path, index=False)
+      local_storage.restrict_file_permissions(batch_path)
 
     result_data = {
         "total_users": len(df),
@@ -2550,6 +2596,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         "df": df_output,
         "buckets": buckets,
     }
+    self.log_msg(TEARDOWN_REMINDER)
     self.ui_update("phase_status", source="plan_generation", status="complete")
     time.sleep(2)
     self.ui_update("complete", data=result_data)
@@ -3163,9 +3210,9 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
 if __name__ == "__main__":
   """Application entry point."""
-  import urllib3
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+  from util.tls import configure_os_truststore
+
+  configure_os_truststore()
 
   # Configure High DPI scaling if necessary (Windows)
   try:

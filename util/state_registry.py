@@ -12,18 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Consolidated thread-safe registry for operation counters and auditing."""
+"""Consolidated thread-safe registry for operation counters and monitoring."""
 
-from datetime import datetime
-import json
 import logging
-import os
 import threading
 import time
 import types
-from typing import Any, TextIO
-
-from util import redactor
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -85,60 +80,6 @@ class MetricsRegistry:
           "total_reply_msgs": self.total_reply_msgs,
           "non_200_codes": self._non_200_codes.copy(),
       }
-
-
-class AuditLogger:
-  """Encapsulates serial trace logging with minimal locked disk I/O footprint."""
-
-  output_dir: str
-  _lock: threading.Lock
-  _handle: TextIO
-
-  def __init__(self, output_dir: str) -> None:
-    self.output_dir = output_dir
-    self._lock = threading.Lock()
-    os.makedirs(self.output_dir, mode=0o700, exist_ok=True)
-    if os.name == "posix":
-      try:
-        os.chmod(self.output_dir, 0o700)
-      except OSError:
-        pass
-    target_path = os.path.join(self.output_dir, "audit_events.jsonl")
-    # Open stream once on instantiation to avoid repeated system syscalls.
-    if os.name == "posix":
-      fd = os.open(target_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-      self._handle = os.fdopen(fd, "a", encoding="utf-8")
-    else:
-      self._handle = open(target_path, "a", encoding="utf-8")
-
-  def log_event(self, payload: dict[str, Any]) -> None:
-    """Pushes pre-parsed serialization through persistent stream."""
-    copy_payload = payload.copy()
-    copy_payload["_log_time"] = str(datetime.utcnow())
-    log_line = redactor.sanitize_secrets(json.dumps(copy_payload)) + "\n"
-
-    with self._lock:
-      # Minimum time held in contention, strictly writing text to write buffer.
-      self._handle.write(log_line)
-      self._handle.flush()
-
-  def close(self) -> None:
-    """Commits the remainder of stream and releases file descriptors."""
-    with self._lock:
-      self._handle.close()
-
-  def __enter__(self) -> "AuditLogger":
-    """Context aware execution initiator."""
-    return self
-
-  def __exit__(
-      self,
-      unused_exc_type: type[BaseException] | None,
-      unused_exc: BaseException | None,
-      unused_tb: types.TracebackType | None,
-  ) -> None:
-    """Guaranteed graceful closure of the logging conduit."""
-    self.close()
 
 
 class PerformanceMonitor:
