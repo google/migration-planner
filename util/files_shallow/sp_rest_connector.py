@@ -110,8 +110,11 @@ class SpRestConnector:
             if stop_event and stop_event.wait(timeout=sleep_sec):
               break
 
+        # Read the shared slot once so the header and any later renewal request
+        # refer to the same token.
+        sent_token = token_data["token"]
         headers = {
-            "Authorization": f"Bearer {token_data['token']}",
+            "Authorization": f"Bearer {sent_token}",
             "Accept": "application/json;odata=nometadata",
         }
 
@@ -175,7 +178,9 @@ class SpRestConnector:
                 f"{self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           logger(f"SharePoint REST 401 on {base_url}. Refreshing cert token...")
-          self.cert_token_manager.refresh_token_data(token_data, logger)
+          self.cert_token_manager.refresh_token_data(
+              token_data, logger, presented_token=sent_token
+          )
           time.sleep(1.0)
           continue
 

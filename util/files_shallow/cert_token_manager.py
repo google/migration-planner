@@ -320,8 +320,12 @@ class CertTokenManager(TokenManager):
             refreshed = self._acquire_token_for_domain(
                 token_data["client_id"], sharepoint_domain, current_logger
             )
-            token_data["token"] = refreshed["token"]
-            token_data["expires_at"] = refreshed["expires_at"]
+            # Both fields are stored in one call so readers see a matching
+            # pair.
+            token_data.update(
+                token=refreshed["token"],
+                expires_at=refreshed["expires_at"],
+            )
           except Exception as e:
             if current_logger:
               current_logger(f"Failed to refresh SharePoint token: {e}")
@@ -338,15 +342,37 @@ class CertTokenManager(TokenManager):
       self,
       token_data: Dict[str, Any],
       current_logger: Optional[Callable[[str], None]] = None,
+      *,
+      presented_token: Optional[str] = None,
   ) -> bool:
-    """Forces an inline token refresh on HTTP 401."""
+    """Renews the shared SharePoint token once per presented credential.
+
+    Args:
+      token_data: Token slot shared by every worker of one app and domain.
+      current_logger: Optional callback that receives log messages.
+      presented_token: Token value the caller sent with the request that
+        returned HTTP 401. When the slot already holds a different token, a
+        peer worker has renewed it and that token is reused with no further
+        request. When omitted, the token is always renewed.
+
+    Returns:
+      True when the slot holds a token newer than the presented one.
+    """
     try:
       with self._lock:
+        if (
+            presented_token is not None
+            and token_data["token"] != presented_token
+        ):
+          return True
         refreshed = self._acquire_token_for_domain(
             token_data["client_id"], token_data["domain"], current_logger
         )
-        token_data["token"] = refreshed["token"]
-        token_data["expires_at"] = refreshed["expires_at"]
+        # Both fields are stored in one call so readers see a matching pair.
+        token_data.update(
+            token=refreshed["token"],
+            expires_at=refreshed["expires_at"],
+        )
         return True
     except Exception as e:
       if current_logger:

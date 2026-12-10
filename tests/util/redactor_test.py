@@ -203,6 +203,75 @@ class RedactorTest(unittest.TestCase):
     self.assertIn("<SECRET>", formatted)
     self.assertIn("code=AccessDenied", formatted)
 
+  def test_format_batch_item_summary_reports_code_message_and_request_id(self):
+    item = {
+        "id": "7",
+        "status": 503,
+        "headers": {"Retry-After": "5"},
+        "body": {
+            "error": {
+                "code": "serviceNotAvailable",
+                "message": "Service is temporarily unavailable.",
+                "innerError": {"request-id": "req-321"},
+            }
+        },
+    }
+    summary = redactor.format_batch_item_summary(item)
+    self.assertEqual(
+        summary,
+        "id=7; status=503; code=serviceNotAvailable; request_id=req-321; "
+        "message=Service is temporarily unavailable.",
+    )
+
+  def test_format_batch_item_summary_omits_payload_for_any_body_shape(self):
+    marker = "payload-marker-value"
+    bodies = [
+        {"value": [{"displayName": marker}], "@odata.nextLink": marker},
+        marker,
+        [marker],
+        marker.encode("utf-8"),
+        None,
+        42,
+    ]
+    for body in bodies:
+      with self.subTest(body_type=type(body).__name__):
+        summary = redactor.format_batch_item_summary(
+            {"id": "3", "status": 500, "body": body}
+        )
+        self.assertEqual(summary, "id=3; status=500")
+    self.assertEqual(
+        redactor.format_batch_item_summary({"id": "3", "status": 204}),
+        "id=3; status=204",
+    )
+
+  def test_format_batch_item_summary_masks_credentials_and_bounds_length(self):
+    redactor.register_secret("topsecret-value-123")
+    jwt_like = "eyJhbGciOiJSUzI1NiJ9.eyJyb2xlcyI6W119.c2lnbmF0dXJl"
+    item = {
+        "id": "9",
+        "status": 401,
+        "body": {
+            "error": {
+                "code": "InvalidAuthenticationToken",
+                "message": (
+                    f"Presented topsecret-value-123 Bearer {jwt_like} "
+                    + ("z" * 600)
+                ),
+            }
+        },
+    }
+    summary = redactor.format_batch_item_summary(item)
+    self.assertLessEqual(len(summary), redactor.DEFAULT_HTTP_ERROR_MAX_LEN)
+    self.assertIn("code=InvalidAuthenticationToken", summary)
+    self.assertNotIn("topsecret-value-123", summary)
+    self.assertNotIn(jwt_like, summary)
+    self.assertIn("<SECRET>", summary)
+
+  def test_format_batch_item_summary_accepts_non_mapping_items(self):
+    for item in (None, "text", ["list"], 5):
+      with self.subTest(item_type=type(item).__name__):
+        self.assertEqual(redactor.format_batch_item_summary(item), "")
+
   def test_auth_manager_logs_network_error_cause_when_response_is_none(self):
     logged = []
     tm = TokenManager("tenant-1", ["client-1"], ["super-secret-val"], 1, 0, 1)

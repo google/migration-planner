@@ -305,7 +305,7 @@ class MockCertTokenManager:
     def return_token_slot(self, sharepoint_domain: str, token_data: Dict[str, Any]):
         pass
 
-    def refresh_token_data(self, token_data: Dict[str, Any], current_logger=None) -> bool:
+    def refresh_token_data(self, token_data: Dict[str, Any], current_logger=None, *, presented_token=None) -> bool:
         with self.lock:
             self.refresh_calls.append(token_data.get("domain"))
         token_data["token"] = "mock-sp-token-refreshed"

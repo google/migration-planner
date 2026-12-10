@@ -81,8 +81,11 @@ class GraphBatchClient:
       limiter.wait()
 
       payload = {"requests": pending_requests}
+      # Read the shared slot once so the header and any later renewal request
+      # refer to the same token.
+      sent_token = token_data["token"]
       headers = {
-          "Authorization": f"Bearer {token_data['token']}",
+          "Authorization": f"Bearer {sent_token}",
           "Content-Type": "application/json",
       }
 
@@ -146,7 +149,9 @@ class GraphBatchClient:
               self._log(
                   f"Batch individual items failed auth in {context}. Performing inline refresh."
               )
-              token_manager.refresh_token_data(token_data)
+              token_manager.refresh_token_data(
+                  token_data, presented_token=sent_token
+              )
 
             if retry_after_delay > 0 and use_msft_backoff:
               sleep_time = float(retry_after_delay) + random.uniform(0, 1.0)
@@ -185,7 +190,9 @@ class GraphBatchClient:
           if stop_event and stop_event.is_set():
             break
           self._log("Outer Batch 401 Unauthorized. Attempting refresh...")
-          token_manager.refresh_token_data(token_data)
+          token_manager.refresh_token_data(
+              token_data, presented_token=sent_token
+          )
           if _sleep(default_backoff):
             break
         elif response.status_code in [500, 502, 503, 504]:
@@ -244,15 +251,22 @@ class GraphBatchClient:
       max_retries: int = 3,
       backoff: int = 2,
   ) -> requests.Response:
-    """Executes synchronous HTTP GET, mitigating rate exhaustion natively."""
+    """Executes synchronous HTTP GET, mitigating rate exhaustion natively.
+
+    The Authorization header is set from token_data on every attempt, so a
+    token renewed by a peer worker is used right away. The headers argument is
+    read only.
+    """
     retries = 0
     last_exception = None
     while retries < max_retries:
       limiter.wait()
       retries += 1
+      sent_token = token_data["token"]
+      request_headers = {**headers, "Authorization": f"Bearer {sent_token}"}
       try:
         start_call = time.monotonic()
-        response = session.get(url, headers=headers, timeout=30.0)
+        response = session.get(url, headers=request_headers, timeout=30.0)
         latency = time.monotonic() - start_call
         metrics.record_api_call(latency, response.status_code)
 
@@ -261,8 +275,9 @@ class GraphBatchClient:
         elif response.status_code == 401:
           self._log("401 Unauthenticated captured in GET operation.")
           # Safe consumption: don't decrease retry count.
-          if token_manager.refresh_token_data(token_data):
-            headers["Authorization"] = f"Bearer {token_data['token']}"
+          if token_manager.refresh_token_data(
+              token_data, presented_token=sent_token
+          ):
             time.sleep(1.0)
         elif response.status_code == 429:
           try:
@@ -304,16 +319,23 @@ class GraphBatchClient:
       max_retries: int = 3,
       backoff: int = 2,
   ) -> tuple[dict[str, Any] | None, int]:
-    """Executes non-blocking async GET utilizing native ClientSession."""
+    """Executes non-blocking async GET utilizing native ClientSession.
+
+    The Authorization header is set from token_data on every attempt, so a
+    token renewed by a peer task is used right away. The headers argument is
+    read only.
+    """
     retries = 0
     last_exception = None
     while retries < max_retries:
       async with limiter:
         retries += 1
+        sent_token = token_data["token"]
+        request_headers = {**headers, "Authorization": f"Bearer {sent_token}"}
         try:
           start_call = time.monotonic()
           async with session.get(
-              url, headers=headers, timeout=30.0
+              url, headers=request_headers, timeout=30.0
           ) as response:
             status = response.status
             latency = time.monotonic() - start_call
@@ -332,10 +354,11 @@ class GraphBatchClient:
           if status == 401:
             self._log("Async 401 detected. Initiating secure off-thread refresh.")
             refreshed = await asyncio.to_thread(
-                token_manager.refresh_token_data, token_data
+                token_manager.refresh_token_data,
+                token_data,
+                presented_token=sent_token,
             )
             if refreshed:
-              headers["Authorization"] = f"Bearer {token_data['token']}"
               await asyncio.sleep(1.0)
           elif status == 429:
             try:

@@ -16,9 +16,11 @@
 
 import ast
 import builtins
+import io
 import pathlib
 import ssl
 import sys
+import tokenize
 import types
 import unittest
 from unittest import mock
@@ -26,6 +28,42 @@ from unittest import mock
 from util import tls
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+FIRST_PARTY_DIRS = (
+    "chat", "core", "estimators", "scripts", "tests", "tools", "ui", "util"
+)
+
+
+def _lines_with_f_strings_newer_than_python_310(source: str) -> list[int]:
+  """Returns line numbers of f-strings that rely on Python 3.12 syntax.
+
+  ast.parse(feature_version=(3, 10)) accepts these forms on Python 3.12+, so
+  they are located from the token stream: a replacement field that reuses the
+  enclosing quote, holds a backslash or a comment, or spans lines inside a
+  single-quoted f-string.
+  """
+  enclosing_quotes: list[str] = []
+  lines: set[int] = set()
+  for token in tokenize.generate_tokens(io.StringIO(source).readline):
+    if token.type == tokenize.FSTRING_START:
+      quote = token.string.lstrip("fFrRbBuU")
+      if any(outer in quote for outer in enclosing_quotes):
+        lines.add(token.start[0])
+      enclosing_quotes.append(quote)
+    elif token.type == tokenize.FSTRING_END:
+      enclosing_quotes.pop()
+    elif enclosing_quotes and token.type != tokenize.FSTRING_MIDDLE:
+      if token.type == tokenize.COMMENT or "\\" in token.string:
+        lines.add(token.start[0])
+      elif token.type == tokenize.STRING and any(
+          outer in token.string for outer in enclosing_quotes
+      ):
+        lines.add(token.start[0])
+      elif (
+          token.type in (tokenize.NL, tokenize.NEWLINE)
+          and len(enclosing_quotes[-1]) == 1
+      ):
+        lines.add(token.start[0])
+  return sorted(lines)
 
 
 class TlsConfigTest(unittest.TestCase):
@@ -113,6 +151,59 @@ class TlsConfigTest(unittest.TestCase):
     ast.parse(source, filename=str(connectors_path), feature_version=(3, 10))
     # Explicitly verify the PEP 701 nested same-quote pattern is gone.
     self.assertNotIn('{",".join(response.get("body")', source)
+
+  def test_first_party_modules_parse_under_python_310_grammar(self):
+    py_files = list(REPO_ROOT.glob("*.py"))
+    for dirname in FIRST_PARTY_DIRS:
+      dir_path = REPO_ROOT / dirname
+      if dir_path.is_dir():
+        py_files.extend(dir_path.rglob("*.py"))
+    self.assertTrue(py_files)
+
+    for path in py_files:
+      with self.subTest(module=path.relative_to(REPO_ROOT).as_posix()):
+        source = path.read_text(encoding="utf-8")
+        ast.parse(source, filename=str(path), feature_version=(3, 10))
+
+  @unittest.skipIf(
+      sys.version_info < (3, 12),
+      "f-string tokens are exposed by tokenize from Python 3.12; earlier "
+      "interpreters check f-string syntax when the module is compiled.",
+  )
+  def test_first_party_f_strings_use_python_310_syntax(self):
+    samples = {
+        'y = f"{",".join(x)}"\n': True,
+        'y = f"{x["a"]}"\n': True,
+        'y = f"{f"{x}"}"\n': True,
+        'y = f"{"\\n".join(x)}"\n': True,
+        'y = f"{\n x}"\n': True,
+        "y = f\"{','.join(x)}\"\n": False,
+        "y = f\"{x['a']} {y!r:>10} {z:{w}}\"\n": False,
+        'y = f"""{",".join(x)}"""\n': False,
+        "y = f'{f\"{x}\"}'\n": False,
+        'y = f"a\\n{x}"\n': False,
+    }
+    for sample, uses_newer_syntax in samples.items():
+      with self.subTest(sample=sample):
+        self.assertEqual(
+            bool(_lines_with_f_strings_newer_than_python_310(sample)),
+            uses_newer_syntax,
+        )
+
+    py_files = list(REPO_ROOT.glob("*.py"))
+    for dirname in FIRST_PARTY_DIRS:
+      dir_path = REPO_ROOT / dirname
+      if dir_path.is_dir():
+        py_files.extend(dir_path.rglob("*.py"))
+
+    newer_syntax_locations = {}
+    for path in py_files:
+      lines = _lines_with_f_strings_newer_than_python_310(
+          path.read_text(encoding="utf-8")
+      )
+      if lines:
+        newer_syntax_locations[path.relative_to(REPO_ROOT).as_posix()] = lines
+    self.assertEqual(newer_syntax_locations, {})
 
 
 if __name__ == "__main__":

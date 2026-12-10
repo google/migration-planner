@@ -21,6 +21,19 @@ MAX_AUTH_RETRIES = 3
 BACKOFF = 2
 SHOW_LOAD_MULTIPLIER = False
 USE_MSFT_BACKOFF = True
+MAX_LOGGED_BATCH_ITEMS = 5
+
+
+def _summarize_batch_items(items: List[Dict[str, Any]]) -> str:
+    """Returns bounded, sanitized summaries of batch sub-responses for logs."""
+    summaries = [
+        redactor.format_batch_item_summary(item)
+        for item in items[:MAX_LOGGED_BATCH_ITEMS]
+    ]
+    remaining = len(items) - len(summaries)
+    if remaining > 0:
+        summaries.append(f"and {remaining} more")
+    return " | ".join(summaries)
 
 class UrlInvoker():
     def __init__(self, token_manager: TokenManager, batch_retry_count: int, batch_backoff: int, initial_delay: int, jitter: float):
@@ -42,6 +55,10 @@ class UrlInvoker():
         context: str = ""
     ) -> List[Dict[str, Any]]:
 
+        token_data = None
+        final_responses = []
+        failed_responses = []
+
         try:
             # Failsafe
             if logger is None:
@@ -51,9 +68,6 @@ class UrlInvoker():
             session = self.token_manager.get_session()
 
             batch_url = f"{url}/$batch"
-            
-            final_responses = []
-            failed_responses = []
 
             curr_batch = batch.copy()
 
@@ -84,17 +98,16 @@ class UrlInvoker():
                     break
 
             if len(failed_responses) > 0:
-                failed_bodies = ",".join(
-                    str(response.get("body")) for response in failed_responses
-                )
                 logger(
-                    f"Consistent failures observed for the following: {failed_bodies}"
+                    "Consistent failures observed for the following: "
+                    f"{_summarize_batch_items(failed_responses)}"
                 )
 
         except Exception as e:
             logger(f"Error in {context}: {e}")
         finally:
-            self.token_manager.return_token_slot(token_data)
+            if token_data is not None:
+                self.token_manager.return_token_slot(token_data)
 
         return final_responses + failed_responses
 
@@ -138,9 +151,12 @@ class UrlInvoker():
 
             payload = {"requests": pending_requests}
 
-            # Build headers dynamically so they use the refreshed token if updated
+            # Build headers dynamically so they use the refreshed token if updated.
+            # The shared slot is read once so the header and any later renewal
+            # request refer to the same token.
+            sent_token = token_data["token"]
             headers = {
-                "Authorization": f"Bearer {token_data['token']}",
+                "Authorization": f"Bearer {sent_token}",
                 "Content-Type": "application/json",
             }
 
@@ -163,11 +179,15 @@ class UrlInvoker():
                     for response_item in batch_responses:
                         req_id = response_item.get("id")
                         status = response_item.get("status")
-                        
-                        if "body" not in response_item or not response_item["body"]:
+                        body = response_item.get("body")
+
+                        if not body:
                             logger(f"WARNING: Response item {req_id} in {context} has missing or empty body! Status: {status}")
                         if status == 429:
-                            logger(f"Received Throttling error for {batch_url} | Response: {response_item}")
+                            logger(
+                                f"Received Throttling error for {batch_url} | "
+                                f"{redactor.format_batch_item_summary(response_item)}"
+                            )
                             headers_429 = response_item.get("headers", {})
                             try:
                                 wait_sec = int(float(headers_429.get("Retry-After", 0)))
@@ -188,10 +208,13 @@ class UrlInvoker():
                             if req_id in current_batch_map:
                                 next_retry_requests.append(current_batch_map[req_id])
                                 retry_after_delay = max(retry_after_delay, 2)
-                        elif "error" in response_item["body"]:
+                        elif isinstance(body, dict) and "error" in body:
                             # Failsafe for uncaught errors; pass through so callers record accurate failure status/message.
                             successful_responses[req_id] = response_item
-                            logger(f"Error encountered in batch response in {context}: {response_item['body']['error']}")
+                            logger(
+                                f"Error encountered in batch response in {context}: "
+                                f"{redactor.format_batch_item_summary(response_item)}"
+                            )
                         else:
                             successful_responses[req_id] = response_item
 
@@ -204,7 +227,9 @@ class UrlInvoker():
                                 f"Individual items returned 401 in {context}. Refreshing token"
                                 " inline..."
                             )
-                            token_manager.refresh_token_data(token_data)
+                            token_manager.refresh_token_data(
+                                token_data, presented_token=sent_token
+                            )
 
                         # If we have a specific Retry-After delay (retry_after_delay > 0), use it directly.
                         # Otherwise, use exponential backoff.
@@ -271,7 +296,9 @@ class UrlInvoker():
                         f"Batch 401 Unauthorized in {context}. Refreshing token inline "
                         f"({auth_retries}/{MAX_AUTH_RETRIES})..."
                     )
-                    if token_manager.refresh_token_data(token_data):
+                    if token_manager.refresh_token_data(
+                        token_data, presented_token=sent_token
+                    ):
                         logger("Successfully refreshed token after 401.")
                         # Do not penalize normal retry budget for a successful refresh.
                         current_try -= 1
