@@ -11,4 +11,5 @@ Pillow
 psutil
 requests
 sortedcontainers
+truststore
 urllib3

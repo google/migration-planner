@@ -5,13 +5,11 @@ import itertools
 import json
 import os
 import random
-import ssl
 import time
 import traceback
 import typing
 
 import aiohttp
-import certifi
 from chat.scanner import MigrationScanner
 import pandas as pd
 import requests
@@ -20,6 +18,7 @@ from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
 from util.rate_limiter import HybridLimiter
 import util.state_registry
+from util.tls import create_ssl_context
 
 
 class ChatScannerService:
@@ -211,7 +210,7 @@ class ChatScannerService:
 
     session_token_data = auth.get_valid_token_slot()
     try:
-      ssl_context = ssl.create_default_context(cafile=certifi.where())
+      ssl_context = create_ssl_context()
       connector = aiohttp.TCPConnector(
           limit=100, keepalive_timeout=30, ssl=ssl_context
       )
