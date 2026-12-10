@@ -43,18 +43,10 @@ def _make_token_manager(session=None):
 
 
 def _make_scanner():
-  db = mock.Mock()
-  db.get_processed_chat.return_value = None
-  db.get_processed_channel.return_value = None
-  db.get_processed_user.return_value = None
-  db.get_processed_team.return_value = None
-  db.get_roster_teams.return_value = None
-  db.get_discovered_chat_count.return_value = 0
   client = mock.Mock()
   metrics = mock.Mock()
   return (
       chat_scanner.MigrationScanner(
-          db=db,
           client=client,
           metrics=metrics,
           stop_event=threading.Event(),
@@ -203,14 +195,17 @@ class ChatCloudUrlsTest(unittest.TestCase):
         {CLOUD_ENVIRONMENT_ENV_VAR: CloudEnvironment.GCC_HIGH.value},
         clear=True,
     ):
-      chats = scanner.fetch_user_chat_counts_batch(tm, [{"id": "u1"}])
+      chat_counts, discovered_chats = scanner.fetch_user_chat_counts_batch(
+          tm, [{"id": "u1"}]
+      )
       joined = scanner.fetch_users_joined_teams_batch(tm, [{"id": "u1"}])
       channels = scanner.fetch_all_channels_for_teams_batch(tm, ["t1"])
       details = scanner.fetch_team_details_batch(tm, ["t1"])
       users = scanner.fetch_all_users_graph(tm)
       teams = scanner.fetch_all_teams_graph(tm)
 
-    self.assertEqual(chats, {"u1": ["c1", "c2"]})
+    self.assertEqual(chat_counts, {"u1": 2})
+    self.assertEqual(discovered_chats, {"c1", "c2"})
     self.assertEqual(joined, {"t1": "Team 1"})
     self.assertIn("t1", channels)
     self.assertIn("t1", details)
@@ -245,7 +240,6 @@ class ChatCloudUrlsTest(unittest.TestCase):
     client.get_with_retry.return_value = members_resp
 
     service = chat_service.ChatScannerService(
-        db=mock.Mock(),
         client=client,
         metrics=mock.Mock(),
         audit_logger=mock.Mock(),
