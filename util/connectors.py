@@ -1,3 +1,4 @@
+import math
 import random
 import threading
 
@@ -18,9 +19,27 @@ GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 MAX_RETRIES = 30
 MAX_AUTH_RETRIES = 3
+MAX_RETRY_AFTER_SEC = 300.0
 BACKOFF = 2
 SHOW_LOAD_MULTIPLIER = False
 USE_MSFT_BACKOFF = True
+
+
+def _parse_retry_after(
+    raw_value: Any,
+    default: float,
+    max_wait: float = MAX_RETRY_AFTER_SEC,
+) -> float:
+    """Parses a numeric Retry-After header, rejecting negative/NaN/inf and clamping."""
+    if raw_value is None:
+        return min(max(0.0, float(default)), max_wait)
+    try:
+        parsed = float(raw_value)
+    except (ValueError, TypeError):
+        return min(max(0.0, float(default)), max_wait)
+    if not math.isfinite(parsed) or parsed < 0:
+        return min(max(0.0, float(default)), max_wait)
+    return min(parsed, max_wait)
 
 class UrlInvoker():
     def __init__(self, token_manager: TokenManager, batch_retry_count: int, batch_backoff: int, initial_delay: int, jitter: float):
@@ -131,12 +150,24 @@ class UrlInvoker():
             
             current_try += 1
 
+            throttle_sleep = 0.0
             with self.lock:
                 now = time.time()
                 if now < self.throttle_until:
-                    sleep_time = self.throttle_until - now
-                    logger(f"Global throttling active. Sleeping for {sleep_time:.1f}s before sending request...")
-                    time.sleep(sleep_time)
+                    throttle_sleep = min(
+                        self.throttle_until - now, MAX_RETRY_AFTER_SEC
+                    )
+
+            if throttle_sleep > 0:
+                logger(
+                    f"Global throttling active. Sleeping for {throttle_sleep:.1f}s"
+                    " before sending request..."
+                )
+                if stop_event:
+                    if stop_event.wait(timeout=throttle_sleep):
+                        break
+                else:
+                    time.sleep(throttle_sleep)
             
             # Add jitter to stagger requests after lock is released
             # Sleeps randomly between 0.1 and 2.0 seconds
@@ -175,13 +206,19 @@ class UrlInvoker():
                         if status == 429:
                             logger(f"Received Throttling error for {batch_url} | Response: {response_item}")
                             headers_429 = response_item.get("headers", {})
-                            try:
-                                wait_sec = int(float(headers_429.get("Retry-After", 0)))
-                            except (ValueError, TypeError):
-                                wait_sec = 2
-                            
+                            raw_retry_after = headers_429.get("Retry-After")
+                            if raw_retry_after is None:
+                                wait_sec = 0.0
+                            else:
+                                wait_sec = _parse_retry_after(
+                                    raw_retry_after, default=2.0
+                                )
+
                             retry_after_delay = max(retry_after_delay, wait_sec)
-                            self.throttle_until = max(self.throttle_until, time.time() + wait_sec)
+                            with self.lock:
+                                self.throttle_until = max(
+                                    self.throttle_until, time.time() + wait_sec
+                                )
                             if req_id in current_batch_map:
                                 next_retry_requests.append(current_batch_map[req_id])
                         elif status == 401:
@@ -242,19 +279,16 @@ class UrlInvoker():
                 elif resp.status_code == 429:
                     if stop_event and stop_event.is_set():
                         break
-                    try:
-                        raw_wait = int(float(resp.headers.get("Retry-After", 5)))
-                    except (ValueError, TypeError):
-                        # Default backoff if no header
-                        raw_wait = 5 * (current_try + 1)
-
-                    wait = min(float(raw_wait), 300.0)
+                    raw_header = resp.headers.get("Retry-After")
+                    default_wait = (
+                        5.0 if raw_header is None else float(5 * (current_try + 1))
+                    )
+                    wait = _parse_retry_after(raw_header, default=default_wait)
                     # Add jitter
                     wait += random.uniform(0, 1.0)
 
                     logger(
-                        f"Batch 429 Throttled. Waiting {wait:.1f}s (Requested:"
-                        f" {raw_wait}s)..."
+                        f"Batch 429 Throttled. Waiting {wait:.1f}s..."
                     )
                     if stop_event:
                         if stop_event.wait(timeout=wait):
