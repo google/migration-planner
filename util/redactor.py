@@ -297,6 +297,50 @@ def truncate(text: str, max_len: int = DEFAULT_HTTP_ERROR_MAX_LEN) -> str:
   return text[: max_len - 3].rstrip() + "..."
 
 
+def _summary_parts_from_payload(parsed: Dict[str, Any]) -> tuple[list[str], list[str]]:
+  """Extracts code, message and identifier fields from a parsed JSON payload.
+
+  Returns:
+    Identifier fields first, then verbose text fields, so identifiers stay
+    intact when the combined summary is truncated.
+  """
+  head_parts: list[str] = []
+  tail_parts: list[str] = []
+
+  if "odata.error" in parsed and isinstance(parsed["odata.error"], dict):
+    parsed = {"error": parsed["odata.error"]}
+
+  err_val = parsed.get("error")
+  if isinstance(err_val, str) and err_val:
+    head_parts.append(f"error={err_val}")
+  elif isinstance(err_val, dict):
+    code = err_val.get("code")
+    msg = err_val.get("message")
+    if isinstance(msg, dict):
+      msg = msg.get("value")
+    if code:
+      head_parts.append(f"code={code}")
+    if msg:
+      tail_parts.append(f"message={msg}")
+
+  corr_id = parsed.get("correlation_id") or parsed.get("trace_id")
+  if isinstance(corr_id, str) and corr_id:
+    head_parts.append(f"correlation_id={corr_id}")
+
+  inner = err_val.get("innerError") if isinstance(err_val, dict) else None
+  if isinstance(inner, dict):
+    req_id = inner.get("request-id") or inner.get("client-request-id")
+    if isinstance(req_id, str) and req_id:
+      head_parts.append(f"request_id={req_id}")
+
+  desc = parsed.get("error_description")
+  if isinstance(desc, str) and desc:
+    # Place verbose Entra prose after identifiers so correlation IDs stay intact.
+    tail_parts.append(f"description={desc}")
+
+  return head_parts, tail_parts
+
+
 def format_http_error(
     response: Any, max_len: int = DEFAULT_HTTP_ERROR_MAX_LEN
 ) -> str:
@@ -328,40 +372,33 @@ def format_http_error(
       parsed = None
 
   if isinstance(parsed, dict):
-    if "odata.error" in parsed and isinstance(parsed["odata.error"], dict):
-      parsed = {"error": parsed["odata.error"]}
-
-    err_val = parsed.get("error")
-    if isinstance(err_val, str) and err_val:
-      head_parts.append(f"error={err_val}")
-    elif isinstance(err_val, dict):
-      code = err_val.get("code")
-      msg = err_val.get("message")
-      if isinstance(msg, dict):
-        msg = msg.get("value")
-      if code:
-        head_parts.append(f"code={code}")
-      if msg:
-        tail_parts.append(f"message={msg}")
-
-    corr_id = parsed.get("correlation_id") or parsed.get("trace_id")
-    if isinstance(corr_id, str) and corr_id:
-      head_parts.append(f"correlation_id={corr_id}")
-
-    inner = err_val.get("innerError") if isinstance(err_val, dict) else None
-    if isinstance(inner, dict):
-      req_id = inner.get("request-id") or inner.get("client-request-id")
-      if isinstance(req_id, str) and req_id:
-        head_parts.append(f"request_id={req_id}")
-
-    desc = parsed.get("error_description")
-    if isinstance(desc, str) and desc:
-      # Place verbose Entra prose after identifiers so correlation IDs stay intact.
-      tail_parts.append(f"description={desc}")
+    head_parts, tail_parts = _summary_parts_from_payload(parsed)
 
   summary_parts = head_parts + tail_parts
   combined = "; ".join(summary_parts) if summary_parts else raw_str
   cleaned = " ".join(sanitize_secrets(combined).split())
+  return truncate(cleaned, max_len)
+
+
+def format_batch_item_summary(
+    item: Any, max_len: int = DEFAULT_HTTP_ERROR_MAX_LEN
+) -> str:
+  """Summarizes one Graph batch sub-response for logs.
+
+  The summary holds the item id and status. When the body is a JSON object,
+  its code, request id and message fields are added. A body of any other
+  shape contributes no content, so payload data stays out of logs.
+  """
+  if not isinstance(item, dict):
+    return ""
+
+  parts = [f"id={item.get('id')}", f"status={item.get('status')}"]
+  body = item.get("body")
+  if isinstance(body, dict):
+    head_parts, tail_parts = _summary_parts_from_payload(body)
+    parts += head_parts + tail_parts
+
+  cleaned = " ".join(sanitize_secrets("; ".join(parts)).split())
   return truncate(cleaned, max_len)
 
 

@@ -32,6 +32,17 @@ from util.scope_validator import ScopeSpec, ScopeValidationResult, decode_jwt_ro
 logger = logging.getLogger(__name__)
 
 
+def _describe_request_outcome(error: Exception) -> str:
+  """Returns a sanitized, bounded description of a token request outcome."""
+  response = getattr(error, "response", None)
+  if response is not None:
+    formatted = redactor.format_http_error(response)
+    if formatted:
+      return formatted
+  cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+  return redactor.truncate(cause)
+
+
 class TokenManager:
   """Manages Microsoft Graph API tokens with rotation and concurrency logic."""
 
@@ -241,14 +252,7 @@ class TokenManager:
         self.log_msg("info", signed_in_msg, current_logger)
 
       except requests.exceptions.RequestException as error:
-        error_summary = ""
-        if error.response is not None:
-          formatted = redactor.format_http_error(error.response)
-          if formatted:
-            error_summary = f": {formatted}"
-        if not error_summary:
-          cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
-          error_summary = f": {redactor.truncate(cause)}"
+        error_summary = f": {_describe_request_outcome(error)}"
         self.log_msg(
             "error",
             f"Auth failed for app {client_id[:5]}{error_summary}",
@@ -260,8 +264,44 @@ class TokenManager:
 
     return validation_results
 
-  def refresh_token_data(self, token_data: dict[str, Any], current_logger: Callable[[str], None] = None) -> bool:    # backward compatibility
-    """Attempts explicit inline re-acquisition using isolated private secrets."""
+  def refresh_token_data(
+      self,
+      token_data: dict[str, Any],
+      current_logger: Callable[[str], None] | None = None,
+      *,
+      presented_token: str | None = None,
+  ) -> bool:    # backward compatibility
+    """Renews the shared token once per presented credential.
+
+    Args:
+      token_data: Token slot shared by every worker of one application.
+      current_logger: Optional callback that also receives log messages.
+      presented_token: Token value the caller sent with the request that
+        returned HTTP 401. When the slot already holds a different token, a
+        peer worker has renewed it and that token is reused with no further
+        request. When omitted, the token is always renewed.
+
+    Returns:
+      True when the slot holds a token newer than the presented one.
+    """
+    with self._refresh_lock:
+      if (
+          presented_token is not None
+          and token_data["token"] != presented_token
+      ):
+        return True
+      return self._renew_token_locked(token_data, current_logger)
+
+  def _renew_token_locked(
+      self,
+      token_data: dict[str, Any],
+      current_logger: Callable[[str], None] | None = None,
+  ) -> bool:
+    """Requests a new token and stores it in the shared slot.
+
+    The caller holds self._refresh_lock, which keeps a single renewal in
+    progress at a time and makes this the only writer of the slot.
+    """
     client_id = token_data["client_id"]
     secret = self._client_secrets.get(client_id)
     if not secret:
@@ -286,12 +326,20 @@ class TokenManager:
 
       new_token = token_response["access_token"]
       redactor.register_secret(new_token)
-      token_data["token"] = new_token
       expires_in = token_response.get("expires_in", 3599)
-      token_data["expires_at"] = time.time() + int(expires_in) - 900
+      # Both fields are stored in one call so readers see a matching pair.
+      token_data.update(
+          token=new_token,
+          expires_at=time.time() + int(expires_in) - 900,
+      )
       return True
     except Exception as error:
-      self.log_msg("error", f"Failed to refresh token: {error}", current_logger)
+      self.log_msg(
+          "error",
+          f"Token refresh did not complete for App {client_id[:5]}...: "
+          f"{_describe_request_outcome(error)}",
+          current_logger,
+      )
       return False
 
   def get_valid_token_slot(self, current_logger: Callable[[str], None] = None) -> dict[str, Any]:       # backward compatibility
@@ -309,7 +357,7 @@ class TokenManager:
         # Re-evaluate inside lock to detect if another thread just refreshed it.
         if time.time() > token_data["expires_at"]:
           self.log_msg("warning", f"Token expiring for App {token_data['client_id'][:5]}... triggering serial refresh.", current_logger)
-          if self.refresh_token_data(token_data):
+          if self._renew_token_locked(token_data):
             self.log_msg("info", f"Successfully refreshed token for App {token_data['client_id'][:5]}...", current_logger)
     return token_data
 
