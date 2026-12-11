@@ -28,7 +28,11 @@ DEFAULT_HTTP_ERROR_MAX_LEN = 300
 _MIN_LENGTH = 4
 
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
+# The trailing lookahead (instead of \b) keeps a token that ends in '-' fully
+# covered, so tokens of this shape never need to be registered individually.
+_JWT_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])"
+)
 _SECRET_KV_RE = re.compile(
     r"((?:client_secret|client_assertion|access_token|refresh_token|id_token)"
     r"\s*(?:=|:)\s*['\"]?)([^&'\"\s,;}{]+)",
@@ -131,11 +135,20 @@ class RuntimeRedactor:
       self._pii_dirty = False
 
   def register_secret(self, value: str | None) -> None:
-    """Registers a runtime secret value and its URL-encoded form."""
+    """Registers a runtime secret value and its URL-encoded form.
+
+    Values shaped like a JWT are skipped; the built-in token pattern covers
+    them without registration.
+    """
     if not value or not isinstance(value, str):
       return
     cleaned = value.strip()
     if len(cleaned) < _MIN_LENGTH:
+      return
+    # Access tokens are replaced by _JWT_RE on every line already. Registering
+    # each refreshed token would grow the value pattern for the whole run and
+    # force a rebuild of it on every refresh.
+    if _JWT_RE.fullmatch(cleaned):
       return
     with self._lock:
       changed = False
