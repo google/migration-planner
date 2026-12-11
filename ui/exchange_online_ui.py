@@ -3187,6 +3187,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 if __name__ == "__main__":
   """Application entry point."""
   dependency_guard.run_startup_check()
+  run_logger.capture_startup_logs()
   from util.tls import configure_os_truststore
 
   configure_os_truststore()

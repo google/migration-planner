@@ -23,6 +23,7 @@ records are only dropped when stderr is unavailable too (e.g. `pythonw`).
 
 Typical usage from a planner UI:
 
+  run_logger.capture_startup_logs()         # once, first thing at start-up
   run_logger.install_exception_hooks()      # once, at app start-up
   run_logger.start_run("files")             # on "Start scan"
   run_logger.log("Scanning sites...")       # from log_msg
@@ -32,6 +33,7 @@ Typical usage from a planner UI:
 from datetime import datetime
 import atexit
 import codecs
+import collections
 import errno
 import logging
 import os
@@ -53,13 +55,17 @@ COMPONENT_LOGGER_NAMES = (
     "util.credential_store",
     "util.file_security",
     "util.files_shallow.cert_token_manager",
+    "util.legacy_cleanup",
+    "util.local_storage",
     "util.state_registry",
+    "util.tls",
     "ui.files_shallow.shallow_ui_helpers",
 )
 _TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 _FILE_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 _EXPORT_CHUNK_BYTES = 1024 * 1024
 _MAX_LOG_PATH_ATTEMPTS = 10000
+_MAX_STARTUP_RECORDS = 100
 # Planner types become part of a file path, so restrict them to a safe charset.
 _PLANNER_TYPE_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _PLANNER_LOG_FILENAME_RE = re.compile(
@@ -191,10 +197,65 @@ _null_handler = logging.NullHandler()
 _logger.addHandler(_null_handler)
 _forwarding_handler = _RunForwardingHandler()
 
+
+class _StartupRecorder(logging.Filter):
+  """Keeps component warnings that are logged before the first run starts.
+
+  Some components log at application start-up (for example the trust store
+  setup and the legacy file clean-up), before any run file exists. The kept
+  records are written at the top of each run file by start_run().
+
+  This is a logger filter rather than a handler on purpose: a handler would
+  stop logging from falling back to `logging.lastResort`, and these warnings
+  would no longer be printed to the terminal at start-up.
+  """
+
+  def filter(self, record: logging.LogRecord) -> bool:
+    if _startup_capture_active and record.levelno >= logging.WARNING:
+      _startup_records.append(record)
+    return True
+
+
+_startup_recorder = _StartupRecorder()
+_startup_records: collections.deque[logging.LogRecord] = collections.deque(
+    maxlen=_MAX_STARTUP_RECORDS
+)
+_startup_capture_active = False
+_startup_capture_finished = False
+
 _state_lock = threading.Lock()
 _active_handler: logging.Handler | None = None
 _hooks_installed = False
 _saved_component_levels: dict[str, int] = {}
+
+
+def capture_startup_logs() -> None:
+  """Starts keeping component warnings until the first run starts.
+
+  Call once at application start-up, before the components do any work. The
+  kept warnings (at most the latest _MAX_STARTUP_RECORDS) are written into
+  every run file of this process. Safe to call multiple times; calls after the
+  first run has started do nothing.
+  """
+  global _startup_capture_active
+  with _state_lock:
+    if _startup_capture_active or _startup_capture_finished:
+      return
+    _startup_capture_active = True
+    for logger_name in COMPONENT_LOGGER_NAMES:
+      logging.getLogger(logger_name).addFilter(_startup_recorder)
+
+
+def _finish_startup_capture() -> None:
+  """Stops keeping start-up warnings; from here the run handler records them."""
+  global _startup_capture_active, _startup_capture_finished
+  with _state_lock:
+    _startup_capture_finished = True
+    if not _startup_capture_active:
+      return
+    _startup_capture_active = False
+    for logger_name in COMPONENT_LOGGER_NAMES:
+      logging.getLogger(logger_name).removeFilter(_startup_recorder)
 
 
 def attach_component_loggers() -> None:
@@ -313,6 +374,14 @@ def start_run(planner_type: str) -> str | None:
   # On fallback the active handler is stderr, so these reach the terminal.
   for warning in warnings:
     _logger.warning(warning)
+
+  _finish_startup_capture()
+  # Start-up warnings were already printed to the terminal when they were
+  # logged, so they are only replayed into a run file. Each record keeps its
+  # original timestamp.
+  if isinstance(new_handler, _RunFileHandler):
+    for record in list(_startup_records):
+      _logger.handle(record)
   return getattr(new_handler, "path", None)
 
 

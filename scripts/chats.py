@@ -7,6 +7,12 @@ def main():
   # lockfile check finishes before any third-party package is imported.
   dependency_guard.run_startup_check()
 
+  # util.run_logger also uses only the standard library. Start-up warnings
+  # logged from here on are kept and written into the first run log.
+  from util import run_logger
+
+  run_logger.capture_startup_logs()
+
   from util.tls import configure_os_truststore
 
   configure_os_truststore()

@@ -15,6 +15,7 @@
 
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -148,6 +149,45 @@ class RedactorTest(unittest.TestCase):
         " /users/john.doe%40contoso.onmicrosoft.com/drive"
     )
     self.assertEqual(sanitized, "user <USER> guest <USER> path /users/<USER>/drive")
+
+  def test_mask_home_ignores_case_only_when_requested(self):
+    home = "C:\\Users\\JDoe"
+    text = "a=C:\\Users\\JDoe\\x.log b=c:\\users\\jdoe\\y.log"
+    self.assertEqual(
+        redactor._mask_home(text, home, ignore_case=True),
+        "a=<HOME>\\x.log b=<HOME>\\y.log",
+    )
+    self.assertEqual(
+        redactor._mask_home(text, home, ignore_case=False),
+        "a=<HOME>\\x.log b=c:\\users\\jdoe\\y.log",
+    )
+    self.assertEqual(redactor._mask_home("/x", "/", ignore_case=True), "/x")
+
+  def test_sanitize_pii_masks_home_dir_case_insensitively_on_windows(self):
+    with (
+        mock.patch("util.redactor.os.path.expanduser", return_value="C:\\Users\\JDoe"),
+        mock.patch("util.redactor.os.name", "nt"),
+    ):
+      self.assertEqual(
+          redactor.sanitize_pii("log at c:\\users\\jdoe\\AppData\\run.log"),
+          "log at <HOME>\\AppData\\run.log",
+      )
+
+  def test_host_pattern_masks_hosts_and_stays_fast_on_long_hyphenated_text(self):
+    self.assertEqual(
+        redactor.sanitize_pii(
+            "https://contoso-my.sharepoint.com/x and fabrikam.onmicrosoft.com"
+            " and my-long-name-admin.sharepoint.com"
+        ),
+        "https://<TENANT>/x and <TENANT> and <TENANT>",
+    )
+    long_run = "a-" * 20000
+    started = time.perf_counter()
+    self.assertEqual(redactor.sanitize_pii(long_run), long_run)
+    self.assertEqual(
+        redactor.sanitize_pii(long_run + "x.sharepoint.com"), "<TENANT>"
+    )
+    self.assertLess(time.perf_counter() - started, 2.0)
 
   def test_sanitize_pii_redacts_all_registered_client_ids(self):
     cid1 = "aaaaaaaa-1111-1111-1111-111111111111"
