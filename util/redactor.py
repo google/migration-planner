@@ -48,14 +48,34 @@ _SITE_PATH_RE = re.compile(
     r"(/sites/)[^/\s'\"<>]+",
     re.IGNORECASE,
 )
+# The lookbehind lets a match start only at the beginning of a host label, so
+# long hyphenated runs are scanned once instead of once per hyphen.
 _M365_HOST_RE = re.compile(
-    r"\b[A-Za-z0-9-]+(?:-(?:my|admin))?\.(?:sharepoint|onmicrosoft)\.com\b",
+    r"(?<![A-Za-z0-9-])[A-Za-z0-9-]+(?:-(?:my|admin))?"
+    r"\.(?:sharepoint|onmicrosoft)\.com\b",
     re.IGNORECASE,
 )
 
 
 def _url_encoded(value: str) -> str:
   return urllib.parse.quote(value, safe="")
+
+
+def _mask_home(text: str, home: str | None = None, ignore_case: bool | None = None) -> str:
+  """Replaces the user's home directory with <HOME>.
+
+  Windows paths are case-insensitive, so there the same folder can be logged
+  as 'C:\\Users\\name' or 'c:\\users\\name'; both are replaced.
+  """
+  if home is None:
+    home = os.path.expanduser("~")
+  if len(home) <= 1:
+    return text
+  if ignore_case is None:
+    ignore_case = os.name == "nt"
+  if ignore_case:
+    return re.sub(re.escape(home), lambda _: "<HOME>", text, flags=re.IGNORECASE)
+  return text.replace(home, "<HOME>")
 
 
 def _user_forms(email: str) -> List[str]:
@@ -250,11 +270,7 @@ class RuntimeRedactor:
     result = _SITE_PATH_RE.sub(rf"\1{SITE}", result)
     result = _M365_HOST_RE.sub(TENANT, result)
 
-    home = os.path.expanduser("~")
-    if len(home) > 1 and home in result:
-      result = result.replace(home, "<HOME>")
-
-    return result
+    return _mask_home(result)
 
 
 _DEFAULT_REDACTOR = RuntimeRedactor()
@@ -464,6 +480,6 @@ def build(
       value = pattern.sub(
           lambda match: placeholders[match.group(0).lower()], value
       )
-    return value.replace(home, "<HOME>") if len(home) > 1 else value
+    return _mask_home(value, home)
 
   return redact

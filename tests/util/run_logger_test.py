@@ -193,6 +193,23 @@ class RunLoggerTest(unittest.TestCase):
       self.assertIn("café <USER>\r\nLine two ✓\r\n".encode("utf-8"), pii_bytes)
       self.assertIn("café alice@contoso.onmicrosoft.com\r\n".encode("utf-8"), raw_bytes)
 
+  def test_storage_tls_and_cleanup_warnings_reach_the_run_log(self):
+    for name in ("util.local_storage", "util.tls", "util.legacy_cleanup"):
+      self.assertIn(name, run_logger.COMPONENT_LOGGER_NAMES)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch.object(run_logger, "LOGS_DIR", os.path.join(tmpdir, "logs")):
+        path = run_logger.start_run("files")
+        try:
+          logging.getLogger("util.local_storage").warning("storage-warning-marker")
+          logging.getLogger("util.tls").warning("tls-warning-marker")
+          logging.getLogger("util.legacy_cleanup").warning("cleanup-warning-marker")
+        finally:
+          run_logger.end_run()
+        with open(path, encoding="utf-8") as handle:
+          content = handle.read()
+    for marker in ("storage-warning-marker", "tls-warning-marker", "cleanup-warning-marker"):
+      self.assertIn(marker, content)
+
   def test_component_loggers_keep_propagate_and_restore_level_on_end_run(self):
     comp_logger = logging.getLogger("util.auth_manager")
     orig_level = comp_logger.level

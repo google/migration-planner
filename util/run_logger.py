@@ -53,7 +53,10 @@ COMPONENT_LOGGER_NAMES = (
     "util.credential_store",
     "util.file_security",
     "util.files_shallow.cert_token_manager",
+    "util.legacy_cleanup",
+    "util.local_storage",
     "util.state_registry",
+    "util.tls",
     "ui.files_shallow.shallow_ui_helpers",
 )
 _TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
