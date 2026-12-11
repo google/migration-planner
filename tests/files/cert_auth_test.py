@@ -228,6 +228,100 @@ class KeyringModeTest(CertAuthTestBase):
     self.assertIs(status.state, cert_auth.CertificateState.MISSING)
     self.assertFalse(status.paths.directory.exists())
 
+  def test_upload_record_lasts_until_upload_is_confirmed(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+    paths = cert_auth.get_cert_paths(TENANT, CLIENT)
+
+    pending = cert_auth.get_certificate_status(TENANT, CLIENT)
+    ready_while_pending = cert_auth.check_certificate_exists(TENANT, CLIENT)
+    cert_auth.confirm_certificate_upload(TENANT, CLIENT)
+    confirmed = cert_auth.get_certificate_status(TENANT, CLIENT)
+
+    self.assertIs(pending.state, cert_auth.CertificateState.VALID)
+    self.assertTrue(pending.upload_pending)
+    self.assertFalse(ready_while_pending)
+    self.assertIs(confirmed.state, cert_auth.CertificateState.VALID)
+    self.assertFalse(confirmed.upload_pending)
+    self.assertTrue(cert_auth.check_certificate_exists(TENANT, CLIENT))
+    self.assertFalse(paths.upload_pending_path.exists())
+
+  def test_certificate_generated_without_upload_record_is_ready(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+
+    cert_auth.generate_certificate(TENANT, CLIENT)
+
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+    self.assertFalse(status.upload_pending)
+    self.assertTrue(cert_auth.check_certificate_exists(TENANT, CLIENT))
+
+  def test_confirming_upload_without_a_record_changes_nothing(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT)
+
+    cert_auth.confirm_certificate_upload(TENANT, CLIENT)
+
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+    self.assertIs(status.state, cert_auth.CertificateState.VALID)
+    self.assertFalse(status.upload_pending)
+
+  def test_remove_local_certificate_removes_upload_record(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+    paths = cert_auth.get_cert_paths(TENANT, CLIENT)
+
+    removed = cert_auth.remove_local_certificate(TENANT, CLIENT)
+
+    self.assertTrue(removed)
+    self.assertFalse(paths.upload_pending_path.exists())
+    self.assertFalse(paths.directory.exists())
+
+  @unittest.skipUnless(_POSIX, "POSIX file modes")
+  def test_upload_record_is_an_empty_owner_only_file(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+
+    record = cert_auth.get_cert_paths(TENANT, CLIENT).upload_pending_path
+
+    self.assertEqual(record.read_bytes(), b"")
+    self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o600)
+
+  def test_directory_named_like_the_upload_record_is_left_alone(self):
+    self.use_keyring()
+    paths = cert_auth.get_cert_paths(TENANT, CLIENT)
+    paths.upload_pending_path.mkdir(parents=True)
+
+    cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+    cert_auth.confirm_certificate_upload(TENANT, CLIENT)
+    loaded = cert_auth.load_certificate(TENANT, CLIENT)
+    cert_auth.remove_local_certificate(TENANT, CLIENT)
+
+    self.assertIs(status.state, cert_auth.CertificateState.VALID)
+    self.assertFalse(status.upload_pending)
+    self.assertIsInstance(loaded.private_key, rsa.RSAPrivateKey)
+    self.assertTrue(paths.upload_pending_path.is_dir())
+    self.assertFalse(paths.pem_path.exists())
+
+  @unittest.skipUnless(_POSIX, "POSIX symlinks")
+  def test_symlink_named_like_the_upload_record_is_not_a_record(self):
+    self.use_keyring()
+    cert_auth.generate_certificate(TENANT, CLIENT)
+    paths = cert_auth.get_cert_paths(TENANT, CLIENT)
+    outside = self.root / "outside.txt"
+    outside.write_text("kept")
+    paths.upload_pending_path.symlink_to(outside)
+
+    with_symlink = cert_auth.get_certificate_status(TENANT, CLIENT)
+    cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+    after_generation = cert_auth.get_certificate_status(TENANT, CLIENT)
+
+    self.assertFalse(with_symlink.upload_pending)
+    self.assertTrue(after_generation.upload_pending)
+    self.assertFalse(paths.upload_pending_path.is_symlink())
+    self.assertEqual(outside.read_text(), "kept")
+
 
 class SessionModeTest(CertAuthTestBase):
 
@@ -270,6 +364,17 @@ class SessionModeTest(CertAuthTestBase):
     )
     with self.assertRaises(cert_auth.CertificateSetupRequired):
       cert_auth.load_certificate(TENANT, CLIENT)
+
+  def test_session_certificate_keeps_its_upload_record(self):
+    self.use_store(credential_store.SessionCredentialStore())
+    cert_auth.generate_certificate(
+        TENANT, CLIENT, passphrase=None, upload_pending=True
+    )
+
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+
+    self.assertIs(status.state, cert_auth.CertificateState.VALID)
+    self.assertTrue(status.upload_pending)
 
   def test_short_passphrase_is_rejected_before_writing(self):
     self.use_store(credential_store.SessionCredentialStore())

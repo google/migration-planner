@@ -360,6 +360,7 @@ Click **"Get Migration Estimates"** and accept the estimation disclaimer:
 *   **First-Time Certificate Upload (Shallow Scan)**:
     *   If no certificate is saved for the app, a **Certificate Upload** window shows the full path to the newly generated `certificate.pem` file and its thumbprint.
     *   Click **Copy Path**, upload that `certificate.pem` file to your App Registration in Microsoft Entra ID (**Certificates & secrets > Certificates > Upload certificate**), ensure **SharePoint > Application permissions > `Sites.Read.All`** has Admin Consent, and click **I have uploaded the Certificate**.
+    *   If you close the window without confirming, the certificate is kept and its upload instructions are shown again at the start of the next Shallow Scan.
     *   On subsequent runs, the saved certificate is unlocked automatically from the OS credential store. Changing the Client Secret does not affect the certificate.
     *   Within 14 days of expiry, the tool offers to generate a replacement (or keep the current certificate for that scan); an expired certificate is replaced. The upload dialog lists the previous thumbprint so you can delete it from the App Registration.
     *   If the saved certificate can't be unlocked on this device (for example after its credential store entry was removed), a **Certificate Unavailable** dialog offers to generate a new certificate.
