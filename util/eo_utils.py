@@ -44,7 +44,7 @@ def fetch_user_batch_data(
     user_id = user["User ID / Group ID"]
     req_id = str(i)
     if resource_type == "calendars":
-      url = f"/users/{user_id}/calendars?$select=id,name&$top=100"
+      url = f"/users/{user_id}/calendars?$select=id&$top=100"
     elif resource_type == "encrypted_messages":
       prop_id = "String {00020386-0000-0000-C000-000000000046} Name Content-Class"
       filter_expr = f"singleValueExtendedProperties/Any(ep: ep/id eq '{prop_id}' and ep/value eq 'rpmsg.message')"
@@ -187,7 +187,7 @@ def fetch_calendar_events(
           "method": "GET",
           "url": (
               f"/users/{user_id}/calendars/{cal_id_encoded}/events?"
-              "$count=true&$top=1&$select=id,organizer"
+              "$count=true&$top=1&$select=id"
           ),
           "headers": {"ConsistencyLevel": "eventual"},
       })
