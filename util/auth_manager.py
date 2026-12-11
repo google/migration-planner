@@ -19,7 +19,7 @@ import queue
 import threading
 import time
 import types
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Hashable, Iterable, Sequence
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -30,6 +30,10 @@ from util.scope_validator import ScopeSpec, ScopeValidationResult, decode_jwt_ro
 
 
 logger = logging.getLogger(__name__)
+
+# Token requests sent for one group of workers that wait on the same renewal:
+# the request they waited on, plus one follow-up.
+_REQUESTS_PER_WAITING_GROUP = 2
 
 
 def _describe_request_outcome(error: Exception) -> str:
@@ -56,6 +60,7 @@ class TokenManager:
   tokens: list[dict[str, Any]]
   _client_secrets: dict[str, str]
   _refresh_lock: threading.Lock
+  _renewal_attempts: dict[Hashable, int]
 
   def __init__(
       self,
@@ -79,6 +84,7 @@ class TokenManager:
     self.token_queue = queue.Queue()
     self.tokens = []
     self._refresh_lock = threading.Lock()
+    self._renewal_attempts = {}
     self.session = self._create_retry_session()
 
   def log_msg(self, type: str, message: str, current_logger: Callable[[str], None] = None):
@@ -264,6 +270,32 @@ class TokenManager:
 
     return validation_results
 
+  def _slot_key(self, token_data: dict[str, Any]) -> Hashable:
+    """Identifies the token slot that renewal attempts are counted for."""
+    return token_data["client_id"]
+
+  def _renewal_attempt_count(self, token_data: dict[str, Any]) -> int:
+    """Returns how many renewal requests have finished for a token slot."""
+    return self._renewal_attempts.get(self._slot_key(token_data), 0)
+
+  def _record_renewal_attempt(self, token_data: dict[str, Any]) -> None:
+    """Counts one finished renewal request; the caller holds the lock."""
+    key = self._slot_key(token_data)
+    self._renewal_attempts[key] = self._renewal_attempts.get(key, 0) + 1
+
+  def _waiting_group_has_asked(
+      self, token_data: dict[str, Any], attempts_before_wait: int
+  ) -> bool:
+    """Returns whether peers already sent the token requests for this caller.
+
+    Args:
+      token_data: Token slot the caller wants renewed.
+      attempts_before_wait: Value of _renewal_attempt_count() that the caller
+        read before it waited for the lock.
+    """
+    finished = self._renewal_attempt_count(token_data) - attempts_before_wait
+    return finished >= _REQUESTS_PER_WAITING_GROUP
+
   def refresh_token_data(
       self,
       token_data: dict[str, Any],
@@ -279,17 +311,21 @@ class TokenManager:
       presented_token: Token value the caller sent with the request that
         returned HTTP 401. When the slot already holds a different token, a
         peer worker has renewed it and that token is reused with no further
-        request. When omitted, the token is always renewed.
+        request. When the request this caller waited on issued no token,
+        one waiting worker sends a follow-up request; when that issues no
+        token either, the remaining waiting workers share the outcome and
+        send no further request. When omitted, the token is always renewed.
 
     Returns:
       True when the slot holds a token newer than the presented one.
     """
+    attempts_before_wait = self._renewal_attempt_count(token_data)
     with self._refresh_lock:
-      if (
-          presented_token is not None
-          and token_data["token"] != presented_token
-      ):
-        return True
+      if presented_token is not None:
+        if token_data["token"] != presented_token:
+          return True
+        if self._waiting_group_has_asked(token_data, attempts_before_wait):
+          return False
       return self._renew_token_locked(token_data, current_logger)
 
   def _renew_token_locked(
@@ -300,7 +336,9 @@ class TokenManager:
     """Requests a new token and stores it in the shared slot.
 
     The caller holds self._refresh_lock, which keeps a single renewal in
-    progress at a time and makes this the only writer of the slot.
+    progress at a time and makes this the only writer of the slot. Every
+    request that finishes is counted, so callers that waited on the lock can
+    tell how many requests their peers have already sent.
     """
     client_id = token_data["client_id"]
     secret = self._client_secrets.get(client_id)
@@ -341,6 +379,8 @@ class TokenManager:
           current_logger,
       )
       return False
+    finally:
+      self._record_renewal_attempt(token_data)
 
   def get_valid_token_slot(self, current_logger: Callable[[str], None] = None) -> dict[str, Any]:       # backward compatibility
     """Yields ready-to-use token, preventing herd stampedes on concurrent expiry."""
@@ -353,9 +393,16 @@ class TokenManager:
 
     # Critical check for herd mitigation using double-check serialization.
     if time.time() > token_data["expires_at"]:
+      attempts_before_wait = self._renewal_attempt_count(token_data)
       with self._refresh_lock:
-        # Re-evaluate inside lock to detect if another thread just refreshed it.
-        if time.time() > token_data["expires_at"]:
+        # Re-evaluate inside lock to detect if another thread just refreshed
+        # it, or if peers already sent the requests for the waiting workers.
+        if (
+            time.time() > token_data["expires_at"]
+            and not self._waiting_group_has_asked(
+                token_data, attempts_before_wait
+            )
+        ):
           self.log_msg("warning", f"Token expiring for App {token_data['client_id'][:5]}... triggering serial refresh.", current_logger)
           if self._renew_token_locked(token_data):
             self.log_msg("info", f"Successfully refreshed token for App {token_data['client_id'][:5]}...", current_logger)

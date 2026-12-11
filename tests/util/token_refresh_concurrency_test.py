@@ -40,10 +40,12 @@ REQUEST_HOLD_SECONDS = 0.01
 
 TENANT_ID = "tenant-1"
 CLIENT_ID = "client-12345"
+OTHER_CLIENT_ID = "client-67890"
 CLIENT_SECRET = "unit-test-client-secret"
 INITIAL_TOKEN = "initial-credential-value"
 RENEWED_TOKEN_PREFIX = "renewed-credential-"
 SHAREPOINT_DOMAIN = "contoso.sharepoint.com"
+OTHER_SHAREPOINT_DOMAIN = "contoso-my.sharepoint.com"
 BATCH_URL = "https://graph.microsoft.com/v1.0/$batch"
 RESOURCE_URL = "https://graph.microsoft.com/v1.0/users"
 
@@ -55,9 +57,16 @@ class _FakeTokenEndpoint:
     self._lock = threading.Lock()
     self._hold = threading.Event()
     self.accepting = True
+    # Serial numbers of requests that are answered without a token.
+    self.unavailable_serials = frozenset()
     self.request_count = 0
     self.in_flight = 0
     self.peak_in_flight = 0
+    # Optional callable that keeps the first request open until it returns.
+    # Tests use it to line peers up behind that request before it finishes,
+    # so results do not depend on how quickly threads or tasks are scheduled.
+    self.first_request_hold = None
+    self.first_request_hold_released = None
 
   def issue_token(self) -> str:
     """Records one request and returns the token issued for it."""
@@ -67,9 +76,11 @@ class _FakeTokenEndpoint:
       self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
       serial = self.request_count
     try:
+      if serial == 1 and self.first_request_hold is not None:
+        self.first_request_hold_released = bool(self.first_request_hold())
       # Keep the request open briefly so peer workers overlap with it.
       self._hold.wait(REQUEST_HOLD_SECONDS)
-      if not self.accepting:
+      if not self.accepting or serial in self.unavailable_serials:
         raise requests.exceptions.ConnectionError(
             f"endpoint not available client_secret={CLIENT_SECRET}"
         )
@@ -140,15 +151,23 @@ class _FakeAsyncResponse:
 
 
 class _FakeAsyncGraphSession:
-  """Async counterpart of _FakeGraphSession."""
+  """Async counterpart of _FakeGraphSession.
 
-  def __init__(self) -> None:
+  all_initial_sent is set once initial_sends_expected requests have carried
+  the initial token.
+  """
+
+  def __init__(self, initial_sends_expected: int = 0) -> None:
     self.sent_tokens: list[str] = []
+    self.all_initial_sent = threading.Event()
+    self._initial_sends_expected = initial_sends_expected
 
   def get(self, url, headers=None, timeout=None):
     del url, timeout
     token = headers["Authorization"].removeprefix("Bearer ")
     self.sent_tokens.append(token)
+    if self.sent_tokens.count(INITIAL_TOKEN) == self._initial_sends_expected:
+      self.all_initial_sent.set()
     return _FakeAsyncResponse(401 if token == INITIAL_TOKEN else 200)
 
 
@@ -160,6 +179,47 @@ class _OpenAsyncLimiter:
 
   async def __aexit__(self, *exc_info) -> None:
     return None
+
+
+class _WaiterCountingLock:
+  """Lock that reports how many threads are waiting to acquire it."""
+
+  def __init__(self) -> None:
+    self._lock = threading.Lock()
+    self._waiters_changed = threading.Condition()
+    self._waiters = 0
+
+  def __enter__(self) -> "_WaiterCountingLock":
+    with self._waiters_changed:
+      self._waiters += 1
+      self._waiters_changed.notify_all()
+    self._lock.acquire()
+    with self._waiters_changed:
+      self._waiters -= 1
+    return self
+
+  def __exit__(self, *exc_info) -> None:
+    self._lock.release()
+
+  def wait_for_waiters(self, count: int) -> bool:
+    """Blocks until count threads are waiting; False after the timeout."""
+    with self._waiters_changed:
+      return self._waiters_changed.wait_for(
+          lambda: self._waiters >= count, timeout=JOIN_TIMEOUT_SECONDS
+      )
+
+
+def _hold_first_request_until_peers_wait(
+    endpoint: _FakeTokenEndpoint, peers: int
+) -> _WaiterCountingLock:
+  """Returns a lock whose first holder's request stays open for its peers.
+
+  The caller installs the lock on the token manager. The first token request
+  then finishes only once that many other workers are waiting on that lock.
+  """
+  lock = _WaiterCountingLock()
+  endpoint.first_request_hold = lambda: lock.wait_for_waiters(peers)
+  return lock
 
 
 def _run_workers(worker, count: int = WORKER_COUNT):
@@ -324,6 +384,127 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
         self.token_data["token"].startswith(RENEWED_TOKEN_PREFIX)
     )
 
+  def test_waiting_workers_share_follow_up_request_that_issued_no_token(self):
+    self.endpoint.accepting = False
+    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+
+    def _worker(_index):
+      return self.manager.refresh_token_data(
+          self.token_data, self._log, presented_token=INITIAL_TOKEN
+      )
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self._assert_workers_completed(raised, unfinished)
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(results, [False] * WORKER_COUNT)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(self.endpoint.peak_in_flight, 1)
+    self.assertEqual(self.token_data["token"], INITIAL_TOKEN)
+    self._assert_logs_hold_no_credentials()
+
+  def test_waiting_workers_use_token_issued_by_follow_up_request(self):
+    self.endpoint.unavailable_serials = frozenset({1})
+    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+
+    def _worker(_index):
+      return self.manager.refresh_token_data(
+          self.token_data, self._log, presented_token=INITIAL_TOKEN
+      )
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self._assert_workers_completed(raised, unfinished)
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(sorted(results), [False] + [True] * (WORKER_COUNT - 1))
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(self.token_data["token"], f"{RENEWED_TOKEN_PREFIX}2")
+    self._assert_logs_hold_no_credentials()
+
+  def test_caller_arriving_after_renewal_issued_no_token_asks_again(self):
+    self.endpoint.accepting = False
+    self.assertFalse(
+        self.manager.refresh_token_data(
+            self.token_data, presented_token=INITIAL_TOKEN
+        )
+    )
+    self.endpoint.accepting = True
+
+    renewed = self.manager.refresh_token_data(
+        self.token_data, presented_token=INITIAL_TOKEN
+    )
+
+    self.assertTrue(renewed)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(self.token_data["token"], f"{RENEWED_TOKEN_PREFIX}2")
+
+  def test_expired_slot_checkout_shares_follow_up_request_that_issued_no_token(
+      self,
+  ):
+    self.endpoint.accepting = False
+    self.token_data["expires_at"] = time.time() - 1
+    for _ in range(WORKER_COUNT):
+      self.manager.token_queue.put(self.token_data)
+    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+
+    def _worker(_index):
+      return self.manager.get_valid_token_slot(self._log)["token"]
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self._assert_workers_completed(raised, unfinished)
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(results, [INITIAL_TOKEN] * WORKER_COUNT)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self._assert_logs_hold_no_credentials()
+
+  def test_waiting_worker_of_another_application_asks_for_its_own_token(self):
+    self.endpoint.accepting = False
+    manager = auth_manager.TokenManager(
+        tenant_id=TENANT_ID,
+        client_ids=[CLIENT_ID, OTHER_CLIENT_ID],
+        client_secrets=[CLIENT_SECRET, CLIENT_SECRET],
+        concurrency=1,
+        retries=3,
+        backoff=1,
+    )
+    self.addCleanup(manager.close)
+    manager.session.post = self.endpoint.post
+    manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, 2
+    )
+    slots = [
+        {
+            "token": INITIAL_TOKEN,
+            "expires_at": time.time() + 3600,
+            "client_id": client_id,
+        }
+        for client_id in (CLIENT_ID, OTHER_CLIENT_ID)
+    ]
+    # Two workers of the first application and one of the second wait
+    # together. Requests are counted per application, so the two requests of
+    # the first application leave the second one to send its own.
+    worker_slots = [slots[0], slots[0], slots[1]]
+
+    def _worker(index):
+      return manager.refresh_token_data(
+          worker_slots[index], self._log, presented_token=INITIAL_TOKEN
+      )
+
+    results, raised, unfinished = _run_workers(_worker, count=3)
+
+    self._assert_workers_completed(raised, unfinished)
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(results, [False, False, False])
+    self.assertEqual(self.endpoint.request_count, 3)
+    self.assertEqual(self.endpoint.peak_in_flight, 1)
+
 
 class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
 
@@ -358,6 +539,79 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
         set(session.sent_tokens) - {INITIAL_TOKEN},
         {f"{RENEWED_TOKEN_PREFIX}1"},
     )
+    self._assert_logs_hold_no_credentials()
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_url_invoker_batches_complete_with_follow_up_token(
+      self, _sleep, _uniform
+  ):
+    self.endpoint.unavailable_serials = frozenset({1})
+    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+    invoker = connectors.UrlInvoker(self.manager, 1, 1, 0, 0.0)
+    session = _FakeGraphSession()
+
+    def _worker(index):
+      return invoker.execute_batch_request(
+          session=session,
+          batch_url=BATCH_URL,
+          token_manager=self.manager,
+          token_data=self.token_data,
+          requests_payload=[
+              {"id": str(index), "method": "GET", "url": "/users"}
+          ],
+          logger=self._log,
+          context="concurrency_test",
+      )
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self._assert_workers_completed(raised, unfinished)
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(self.endpoint.request_count, 2)
+    completed = [
+        index
+        for index, responses in enumerate(results)
+        if list(responses) == [str(index)]
+    ]
+    self.assertEqual(len(completed), WORKER_COUNT - 1)
+    self.assertEqual(results.count({}), 1)
+    self._assert_logs_hold_no_credentials()
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_url_invoker_batches_end_when_follow_up_issues_no_token(
+      self, _sleep, _uniform
+  ):
+    self.endpoint.accepting = False
+    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+    invoker = connectors.UrlInvoker(self.manager, 1, 1, 0, 0.0)
+    session = _FakeGraphSession()
+
+    def _worker(index):
+      return invoker.execute_batch_request(
+          session=session,
+          batch_url=BATCH_URL,
+          token_manager=self.manager,
+          token_data=self.token_data,
+          requests_payload=[
+              {"id": str(index), "method": "GET", "url": "/users"}
+          ],
+          logger=self._log,
+          context="concurrency_test",
+      )
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self._assert_workers_completed(raised, unfinished)
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(results, [{}] * WORKER_COUNT)
+    self.assertEqual(session.sent_tokens, [INITIAL_TOKEN] * WORKER_COUNT)
     self._assert_logs_hold_no_credentials()
 
   @mock.patch("util.batch_client.random.uniform", return_value=0.0)
@@ -449,7 +703,12 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
 
   def test_graph_batch_client_async_tasks_share_one_renewal(self):
     client = batch_client.GraphBatchClient(log_func=self._log)
-    session = _FakeAsyncGraphSession()
+    session = _FakeAsyncGraphSession(initial_sends_expected=WORKER_COUNT)
+    # The renewal stays open until every task has sent the initial token, so
+    # the counts below do not depend on how quickly tasks are scheduled.
+    self.endpoint.first_request_hold = lambda: session.all_initial_sent.wait(
+        JOIN_TIMEOUT_SECONDS
+    )
 
     async def _task():
       headers = {"Authorization": f"Bearer {INITIAL_TOKEN}"}
@@ -476,8 +735,12 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     statuses = asyncio.run(_run_all())
 
     self.assertEqual(statuses, [200] * WORKER_COUNT)
+    self.assertTrue(self.endpoint.first_request_hold_released)
     self.assertEqual(self.endpoint.request_count, 1)
     self.assertEqual(session.sent_tokens.count(INITIAL_TOKEN), WORKER_COUNT)
+    self.assertEqual(
+        session.sent_tokens.count(f"{RENEWED_TOKEN_PREFIX}1"), WORKER_COUNT
+    )
     self._assert_logs_hold_no_credentials()
 
 
@@ -537,6 +800,123 @@ class CertTokenManagerCoordinatedRefreshTest(unittest.TestCase):
     self.assertEqual(raised, [])
     self.assertEqual(results, [True] * WORKER_COUNT)
     self.assertEqual(self.endpoint.request_count, WORKER_COUNT)
+    self.assertEqual(self.endpoint.peak_in_flight, 1)
+
+  def test_waiting_workers_share_follow_up_request_that_issued_no_token(self):
+    self.endpoint.accepting = False
+    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+    logs: list[str] = []
+
+    def _worker(_index):
+      return self.manager.refresh_token_data(
+          self.token_data, logs.append, presented_token=INITIAL_TOKEN
+      )
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self.assertEqual(unfinished, [])
+    self.assertEqual(raised, [])
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(results, [False] * WORKER_COUNT)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(self.endpoint.peak_in_flight, 1)
+    self.assertEqual(self.token_data["token"], INITIAL_TOKEN)
+    self.assertEqual(len(logs), 2)
+
+  def test_waiting_workers_use_token_issued_by_follow_up_request(self):
+    self.endpoint.unavailable_serials = frozenset({1})
+    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+
+    def _worker(_index):
+      return self.manager.refresh_token_data(
+          self.token_data, presented_token=INITIAL_TOKEN
+      )
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self.assertEqual(unfinished, [])
+    self.assertEqual(raised, [])
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(sorted(results), [False] + [True] * (WORKER_COUNT - 1))
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(self.token_data["token"], f"{RENEWED_TOKEN_PREFIX}2")
+
+  def test_caller_arriving_after_renewal_issued_no_token_asks_again(self):
+    self.endpoint.accepting = False
+    self.assertFalse(
+        self.manager.refresh_token_data(
+            self.token_data, presented_token=INITIAL_TOKEN
+        )
+    )
+    self.endpoint.accepting = True
+
+    renewed = self.manager.refresh_token_data(
+        self.token_data, presented_token=INITIAL_TOKEN
+    )
+
+    self.assertTrue(renewed)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(self.token_data["token"], f"{RENEWED_TOKEN_PREFIX}2")
+
+  def test_expired_slot_checkout_shares_follow_up_request_that_issued_no_token(
+      self,
+  ):
+    self.endpoint.accepting = False
+    self.token_data["expires_at"] = time.time() - 1
+    domain_queue = queue.Queue()
+    for _ in range(WORKER_COUNT):
+      domain_queue.put(self.token_data)
+    self.manager._domain_queues[SHAREPOINT_DOMAIN] = domain_queue  # pylint: disable=protected-access
+    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, WORKER_COUNT - 1
+    )
+
+    def _worker(_index):
+      return self.manager.get_valid_token_slot(SHAREPOINT_DOMAIN)["token"]
+
+    results, raised, unfinished = _run_workers(_worker)
+
+    self.assertEqual(unfinished, [])
+    self.assertEqual(raised, [])
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(results, [INITIAL_TOKEN] * WORKER_COUNT)
+    self.assertEqual(self.endpoint.request_count, 2)
+
+  def test_waiting_worker_of_another_domain_asks_for_its_own_token(self):
+    self.endpoint.accepting = False
+    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
+        self.endpoint, 2
+    )
+    slots = [
+        {
+            "token": INITIAL_TOKEN,
+            "expires_at": time.time() + 3600,
+            "client_id": CLIENT_ID,
+            "domain": domain,
+        }
+        for domain in (SHAREPOINT_DOMAIN, OTHER_SHAREPOINT_DOMAIN)
+    ]
+    # Two workers of the first domain and one of the second wait together.
+    # Requests are counted per application and domain, so the two requests
+    # of the first domain leave the second one to send its own.
+    worker_slots = [slots[0], slots[0], slots[1]]
+
+    def _worker(index):
+      return self.manager.refresh_token_data(
+          worker_slots[index], presented_token=INITIAL_TOKEN
+      )
+
+    results, raised, unfinished = _run_workers(_worker, count=3)
+
+    self.assertEqual(unfinished, [])
+    self.assertEqual(raised, [])
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(results, [False, False, False])
+    self.assertEqual(self.endpoint.request_count, 3)
     self.assertEqual(self.endpoint.peak_in_flight, 1)
 
   @mock.patch("util.files_shallow.sp_rest_connector.time.sleep", return_value=None)
