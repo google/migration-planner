@@ -32,10 +32,19 @@ class RunLoggerTest(unittest.TestCase):
   def setUp(self):
     redactor.clear_registered()
     run_logger.end_run()
+    self._reset_startup_capture()
 
   def tearDown(self):
     run_logger.end_run()
+    self._reset_startup_capture()
     redactor.clear_registered()
+
+  def _reset_startup_capture(self):
+    for name in run_logger.COMPONENT_LOGGER_NAMES:
+      logging.getLogger(name).removeFilter(run_logger._startup_recorder)
+    run_logger._startup_records.clear()
+    run_logger._startup_capture_active = False
+    run_logger._startup_capture_finished = False
 
   def test_default_logs_dir_is_outside_cwd_and_user_scoped(self):
     path = run_logger.get_default_logs_dir()
@@ -209,6 +218,76 @@ class RunLoggerTest(unittest.TestCase):
           content = handle.read()
     for marker in ("storage-warning-marker", "tls-warning-marker", "cleanup-warning-marker"):
       self.assertIn(marker, content)
+
+  def test_startup_warnings_are_written_into_each_run_log(self):
+    tls_logger = logging.getLogger("util.tls")
+    cleanup_logger = logging.getLogger("util.legacy_cleanup")
+    handlers_before = list(tls_logger.handlers)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch.object(run_logger, "LOGS_DIR", os.path.join(tmpdir, "logs")):
+        tls_logger.warning("before-capture-marker")
+        run_logger.capture_startup_logs()
+        run_logger.capture_startup_logs()
+        # No handler is added, so start-up warnings still reach the terminal.
+        self.assertEqual(tls_logger.handlers, handlers_before)
+        tls_logger.warning("startup-tls-marker client_secret=hunter2hunter2")
+        cleanup_logger.warning("startup-cleanup-marker")
+        cleanup_logger.info("startup-info-marker")
+
+        first = run_logger.start_run("chat")
+        tls_logger.warning("during-first-run-marker")
+        second = run_logger.start_run("chat")
+        run_logger.end_run()
+        with open(first, encoding="utf-8") as handle:
+          first_log = handle.read()
+        with open(second, encoding="utf-8") as handle:
+          second_log = handle.read()
+
+    for content in (first_log, second_log):
+      self.assertEqual(content.count("startup-tls-marker"), 1)
+      self.assertEqual(content.count("startup-cleanup-marker"), 1)
+      self.assertNotIn("hunter2hunter2", content)
+      self.assertNotIn("before-capture-marker", content)
+      self.assertNotIn("startup-info-marker", content)
+    self.assertEqual(first_log.count("during-first-run-marker"), 1)
+    self.assertNotIn("during-first-run-marker", second_log)
+    self.assertNotIn(run_logger._startup_recorder, tls_logger.filters)
+
+  def test_startup_capture_is_bounded_and_ignored_after_first_run(self):
+    tls_logger = logging.getLogger("util.tls")
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch.object(run_logger, "LOGS_DIR", os.path.join(tmpdir, "logs")):
+        run_logger.capture_startup_logs()
+        for index in range(run_logger._MAX_STARTUP_RECORDS + 5):
+          tls_logger.warning("bulk-marker-%04d", index)
+        self.assertEqual(
+            len(run_logger._startup_records), run_logger._MAX_STARTUP_RECORDS
+        )
+        path = run_logger.start_run("files")
+        run_logger.end_run()
+        run_logger.capture_startup_logs()
+        self.assertNotIn(run_logger._startup_recorder, tls_logger.filters)
+        with open(path, encoding="utf-8") as handle:
+          content = handle.read()
+    self.assertNotIn("bulk-marker-0004", content)
+    self.assertIn("bulk-marker-0005", content)
+    self.assertIn(f"bulk-marker-{run_logger._MAX_STARTUP_RECORDS + 4:04d}", content)
+
+  def test_entry_points_start_capture_before_trust_store_setup(self):
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for rel_path in (
+        os.path.join("scripts", "chats.py"),
+        os.path.join("scripts", "files.py"),
+        os.path.join("scripts", "exchange_online.py"),
+    ):
+      with self.subTest(path=rel_path):
+        with open(os.path.join(repo_root, rel_path), encoding="utf-8") as handle:
+          source = handle.read()
+        check = source.index("dependency_guard.run_startup_check()")
+        capture = source.index("run_logger.capture_startup_logs()")
+        trust_store = source.index("configure_os_truststore()")
+        self.assertLess(check, capture)
+        self.assertLess(capture, trust_store)
 
   def test_component_loggers_keep_propagate_and_restore_level_on_end_run(self):
     comp_logger = logging.getLogger("util.auth_manager")
