@@ -20,7 +20,7 @@ import logging
 import queue
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Hashable, List, Optional
 import uuid
 
 from cryptography.hazmat.primitives import hashes
@@ -66,6 +66,10 @@ class CertTokenManager(TokenManager):
     """Releases pooled connections and drops in-memory key references."""
     self._app_certs.clear()
     super().close()
+
+  def _slot_key(self, token_data: Dict[str, Any]) -> Hashable:
+    """Identifies a token slot by application and SharePoint domain."""
+    return (token_data["client_id"], token_data.get("domain"))
 
   def _load_certificate(
       self,
@@ -319,8 +323,16 @@ class CertTokenManager(TokenManager):
     token_data = domain_queue.get()
 
     if time.time() > token_data["expires_at"]:
+      attempts_before_wait = self._renewal_attempt_count(token_data)
       with self._lock:
-        if time.time() > token_data["expires_at"]:
+        # Peers that sent the requests for the waiting workers have already
+        # covered this checkout, whether or not a token was issued.
+        if (
+            time.time() > token_data["expires_at"]
+            and not self._waiting_group_has_asked(
+                token_data, attempts_before_wait
+            )
+        ):
           if current_logger:
             current_logger(
                 f"Refreshing SharePoint token for {sharepoint_domain} "
@@ -339,6 +351,8 @@ class CertTokenManager(TokenManager):
           except Exception as e:
             if current_logger:
               current_logger(f"Failed to refresh SharePoint token: {e}")
+          finally:
+            self._record_renewal_attempt(token_data)
     return token_data
 
   def return_token_slot(
@@ -363,21 +377,28 @@ class CertTokenManager(TokenManager):
       presented_token: Token value the caller sent with the request that
         returned HTTP 401. When the slot already holds a different token, a
         peer worker has renewed it and that token is reused with no further
-        request. When omitted, the token is always renewed.
+        request. When the request this caller waited on issued no token,
+        one waiting worker sends a follow-up request; when that issues no
+        token either, the remaining waiting workers share the outcome and
+        send no further request. When omitted, the token is always renewed.
 
     Returns:
       True when the slot holds a token newer than the presented one.
     """
+    attempts_before_wait = self._renewal_attempt_count(token_data)
     try:
       with self._lock:
-        if (
-            presented_token is not None
-            and token_data["token"] != presented_token
-        ):
-          return True
-        refreshed = self._acquire_token_for_domain(
-            token_data["client_id"], token_data["domain"], current_logger
-        )
+        if presented_token is not None:
+          if token_data["token"] != presented_token:
+            return True
+          if self._waiting_group_has_asked(token_data, attempts_before_wait):
+            return False
+        try:
+          refreshed = self._acquire_token_for_domain(
+              token_data["client_id"], token_data["domain"], current_logger
+          )
+        finally:
+          self._record_renewal_attempt(token_data)
         # Both fields are stored in one call so readers see a matching pair.
         token_data.update(
             token=refreshed["token"],
