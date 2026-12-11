@@ -31,9 +31,11 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 # A plain address such as '-ops@example.com' has to stay intact in batch files
 # that other tools read. The character set leaves out everything a spreadsheet
-# formula needs to call a function or reference another document.
+# formula needs to call a function or reference another document. Apostrophes
+# and '#' are allowed in the local part so names such as "-o'neil@example.com"
+# and guest '#EXT#' addresses also stay intact.
 _PLAIN_EMAIL_RE = re.compile(
-    r"^[+-][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
+    r"^[+-][A-Za-z0-9._%+'#-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
 )
 DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (10, 30)
 _MAX_ERROR_TEXT_LEN = 300
