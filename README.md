@@ -488,24 +488,24 @@ Once the scan completes, the tool creates a timestamped folder inside the per-us
 It contains:
 1.  **User Report (`user_report.csv`)**: A master list of all users, their item counts, and their suggested Batch (e.g., "Batch 1").
 2.  **Batch Files (`suggested batches/`)**: Individual CSV files (Batch1.csv, Batch2.csv) ready for use in migration tool. Headers are formatted as **Source Exchange Email**.
-3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written outside the CSVs so CSV schemas and re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
+3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, `scan_mode` (`LIVE_GRAPH_API` vs. `PREFILLED_CSV_BYPASS` with an **Unverified manual input** watermark when pre-filled CSV counts are used), accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written outside the CSVs so CSV schemas and re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`%LOCALAPPDATA%\MigrationPlanner\logs\exchange_<timestamp>.log` on Windows, `~/Library/Application Support/MigrationPlanner/logs/exchange_<timestamp>.log` on macOS, and `$XDG_DATA_HOME/MigrationPlanner/logs/` or `~/.local/share/MigrationPlanner/logs/exchange_<timestamp>.log` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
-You can also download the log file via **"Export logs"** (with the optional **"Redact PII on export"** toggle), save the user report via **"Export full report"**, or remove stored run logs using **"Clean Up Local Logs"** from the start view.
+You can also download a structured Support Bundle (`support_bundle_<timestamp>.zip`, packaging sanitized run logs alongside `manifest.json`) via **"Export Support Bundle"** (with the optional **"Redact PII on export"** toggle), save the user report via **"Export full report"**, or remove stored run logs using **"Clean Up Local Logs"** from the start view.
 
 ---
 
 ### Workflow B Outputs: Microsoft OneDrive / SharePoint
 
-Once the scan completes, artifacts are saved under the per-user `MigrationPlanner/outputs/<timestamp>/` directory and can also be exported to a custom location using the **"Export logs"** and **"Export full report"** buttons in the UI:
+Once the scan completes, artifacts are saved under the per-user `MigrationPlanner/outputs/<timestamp>/` directory and can also be exported to a custom location using the **"Export Support Bundle"** and **"Export full report"** buttons in the UI:
 
 1.  **Site Report (`site_report_<timestamp>.csv`)**: Site-by-site breakdown of subsites, Document Libraries (`DL Count` and `Failed DL Count` in Shallow Scan), lists, folders, files, corpus size, threshold count (`>500k`), and `Suggested Batch`.
 2.  **Suggested Batch Files (`suggested_batches/`)**: Individual batch CSV files (`Batch1.csv`, `Batch2.csv`, etc.) ready for migration planning.
 3.  **Sites for Deep Scan (`suggested_batches/DeepScanRecommended.csv`)** *(Shallow Scan, when entities >500k items are detected)*: A ready-to-upload `Entity` CSV containing the URLs of sites that exceeded the 500k item threshold so you can run a targeted Deep Scan on them.
-4.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs so `site_report` and `Entity` CSV re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
+4.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, `scan_mode` (`LIVE_GRAPH_API` vs. `PREFILLED_CSV_BYPASS` with an **Unverified manual input** watermark when recalculating from an uploaded site report CSV), accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs so `site_report` and `Entity` CSV re-imports remain unchanged; intended as an informational support signal, not cryptographic proof.
 
-Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/files_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions. You can export logs (with optional PII redaction) via **"Export logs"** or clear stored run logs with **"Clean Up Local Logs"**.
+Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/files_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, phase runtimes, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions. You can export a structured Support Bundle (`support_bundle_<timestamp>.zip`, with optional PII redaction) via **"Export Support Bundle"** or clear stored run logs with **"Clean Up Local Logs"**.
 
 ---
 
@@ -516,11 +516,11 @@ Once the scan completes, the tool creates a timestamped folder inside the per-us
 It contains:
 1.  **Teams Report (`teams_report_<timestamp>.csv`)**: Master list of analyzed Teams, IDs, channel counts, and assigned migration batch.
 2.  **Batch Files (`suggested teams batches/`)**: Individual CSV batch files formatted with the header **Source MicrosoftTeamsID**.
-3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs; intended as an informational support signal, not cryptographic proof.
+3.  **Provenance Manifest (`manifest.json`)**: Separate JSON metadata recording tool version, commit SHA, execution mode, `scan_mode` (`LIVE_GRAPH_API`), accidental-drift lockfile check result, and SHA-256 hashes of generated output files. Written separately from the CSVs; intended as an informational support signal, not cryptographic proof.
 
 Execution logs are written live to the per-user application data directory (`MigrationPlanner/logs/chat_<timestamp>.log` under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `$XDG_DATA_HOME` / `~/.local/share` on Linux), with each line flushed to disk as soon as it's logged, so the log survives crashes and force-quits. A new log file is created each time **Start scan** is clicked. The log contains detailed execution steps, system resource metrics (CPU/RAM), API errors, and full tracebacks of any unhandled exceptions.
 
-You can also download the log file via **"Export logs"** (with optional PII redaction), save the full report via **"Export full report"**, or clear stored run logs with **"Clean Up Local Logs"**.
+You can also download a structured Support Bundle (`support_bundle_<timestamp>.zip`, packaging sanitized run logs alongside `manifest.json`) via **"Export Support Bundle"** (with optional PII redaction), save the full report via **"Export full report"**, or clear stored run logs with **"Clean Up Local Logs"**.
 
 ---
 

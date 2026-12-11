@@ -1613,6 +1613,11 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
       # 1. Preparation
       config = self._get_scan_configuration()
+      self._last_manifest_path = None
+      self._provenance_workload = "chat"
+      self._last_execution_mode = config.mode
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
 
       # 2. Authentication
       manager = self._authenticate_if_needed(config)
@@ -2007,11 +2012,12 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         local_storage.restrict_file_permissions(batch_path)
 
     try:
-      provenance.write_provenance_manifest(
+      self._last_manifest_path = provenance.write_provenance_manifest(
           output_dir,
           workload="chat",
           execution_mode=config.mode,
           source=config.user_source,
+          scan_mode=provenance.SCAN_MODE_LIVE,
       )
       self.log_msg(
           "Provenance manifest written to:"
