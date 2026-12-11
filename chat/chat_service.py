@@ -17,6 +17,7 @@ from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
 from util.rate_limiter import HybridLimiter
+from util import security_validators
 import util.state_registry
 from util.tls import create_ssl_context
 
@@ -212,7 +213,20 @@ class ChatScannerService:
       connector = aiohttp.TCPConnector(
           limit=100, keepalive_timeout=30, ssl=ssl_context
       )
-      async with aiohttp.ClientSession(connector=connector) as async_session:
+      host_policy = getattr(auth.get_session(), "cloud_host_policy", None)
+      trace_config = security_validators.create_aiohttp_host_trace_config(
+          policy=host_policy
+      )
+      connect_timeout, read_timeout = security_validators.DEFAULT_HTTP_TIMEOUT
+      client_timeout = aiohttp.ClientTimeout(
+          sock_connect=float(connect_timeout),
+          sock_read=float(read_timeout),
+      )
+      async with aiohttp.ClientSession(
+          connector=connector,
+          timeout=client_timeout,
+          trace_configs=[trace_config],
+      ) as async_session:
         tasks = [
             asyncio.create_task(
                 self._channel_worker(
@@ -255,9 +269,10 @@ class ChatScannerService:
         config, "user_source", "csv" if csv_path else "tenant"
     )
 
-    if config.tenant_id:
+    seed_tenant = getattr(auth, "canonical_tenant_id", None) or config.tenant_id
+    if seed_tenant:
       seed_val = int(
-          hashlib.sha256(config.tenant_id.encode("utf-8")).hexdigest(), 16
+          hashlib.sha256(seed_tenant.encode("utf-8")).hexdigest(), 16
       )
       random.seed(seed_val)
 

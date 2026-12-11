@@ -78,9 +78,9 @@ class _FakeTokenEndpoint:
       with self._lock:
         self.in_flight -= 1
 
-  def post(self, url, headers=None, data=None, timeout=None):
+  def post(self, url, headers=None, data=None, timeout=None, allow_redirects=None):
     """Mirrors requests.Session.post for the token request."""
-    del url, headers, data, timeout
+    del url, headers, data, timeout, allow_redirects
     response = mock.Mock()
     response.raise_for_status.return_value = None
     response.json.return_value = {
@@ -116,8 +116,8 @@ class _FakeGraphSession:
     }
     return response
 
-  def get(self, url, headers=None, timeout=None):
-    del url, timeout
+  def get(self, url, headers=None, timeout=None, allow_redirects=None):
+    del url, timeout, allow_redirects
     if not self._record(headers):
       return mock.Mock(status_code=401, text="Unauthorized", headers={})
     return mock.Mock(status_code=200, text="{}", headers={})
@@ -145,8 +145,8 @@ class _FakeAsyncGraphSession:
   def __init__(self) -> None:
     self.sent_tokens: list[str] = []
 
-  def get(self, url, headers=None, timeout=None):
-    del url, timeout
+  def get(self, url, headers=None, timeout=None, allow_redirects=None):
+    del url, timeout, allow_redirects
     token = headers["Authorization"].removeprefix("Bearer ")
     self.sent_tokens.append(token)
     return _FakeAsyncResponse(401 if token == INITIAL_TOKEN else 200)

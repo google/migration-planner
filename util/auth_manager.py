@@ -22,11 +22,18 @@ import types
 from typing import Any, Callable, Iterable, Sequence
 
 import requests
-from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from util import identifiers
 from util import redactor
+from util import security_validators
 from util.constants import TOKEN_URL_TEMPLATE
-from util.scope_validator import ScopeSpec, ScopeValidationResult, decode_jwt_roles, validate_token_roles
+from util.scope_validator import (
+    ScopeSpec,
+    ScopeValidationResult,
+    decode_jwt_roles,
+    decode_jwt_tenant_id,
+    validate_token_roles,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -47,6 +54,7 @@ class TokenManager:
   """Manages Microsoft Graph API tokens with rotation and concurrency logic."""
 
   tenant_id: str
+  canonical_tenant_id: str | None
   apps: list[tuple[str, str]]
   concurrency: int
   retries: int
@@ -67,6 +75,10 @@ class TokenManager:
       backoff: int,
   ) -> None:
     self.tenant_id = tenant_id
+    stripped_tenant = tenant_id.strip() if isinstance(tenant_id, str) else ""
+    self.canonical_tenant_id = (
+        stripped_tenant.lower() if identifiers.is_guid(stripped_tenant) else None
+    )
     self.apps = list(zip(client_ids, client_secrets))
     self._client_secrets = dict(self.apps)
     redactor.register_context(tenant_id=tenant_id)
@@ -109,9 +121,41 @@ class TokenManager:
     """Automatic resource cleanup handler."""
     self.close()
 
+  def _token_url(self) -> str:
+    """Returns the OAuth token endpoint URL using canonical tenant GUID when known."""
+    effective_tenant = self.canonical_tenant_id or self.tenant_id
+    return TOKEN_URL_TEMPLATE.format(effective_tenant)
+
+  def _record_token_tenant_id(self, token: str) -> str | None:
+    """Extracts and validates the canonical tenant GUID from a JWT's tid claim."""
+    try:
+      tid = decode_jwt_tenant_id(token)
+    except Exception:  # pylint: disable=broad-except
+      return None
+    if not tid:
+      return None
+    if self.canonical_tenant_id and tid != self.canonical_tenant_id:
+      raise ValueError(
+          "Issued token tenant ID ('tid') does not match the authenticated tenant."
+      )
+    self.canonical_tenant_id = tid
+    redactor.register_context(tenant_id=tid)
+    return tid
+
+  @staticmethod
+  def _reject_oauth_redirect(response: requests.Response) -> None:
+    """Raises if an OAuth token POST returned an unexpected 3xx redirect."""
+    status_code = getattr(response, "status_code", None)
+    if isinstance(status_code, int) and 300 <= status_code < 400:
+      raise requests.exceptions.TooManyRedirects(
+          f"Unexpected HTTP {status_code} redirect from OAuth token endpoint."
+      )
+
   def _create_retry_session(self) -> requests.Session:
-    """Creates an encapsulated requests session with resilient retry logic."""
-    session = requests.Session()
+    """Creates an encapsulated requests session with host allowlist and retry logic."""
+    session = security_validators.AllowlistedSession(
+        default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+    )
     retries = Retry(
         total=self.retries,
         backoff_factor=self.backoff,
@@ -119,12 +163,15 @@ class TokenManager:
         allowed_methods=["GET", "POST"],
     )
     total_pool_size = len(self.apps) * self.concurrency * 2 + 100
-    adapter = HTTPAdapter(
+    adapter = security_validators.AllowlistedHTTPAdapter(
         max_retries=retries,
         pool_connections=total_pool_size,
         pool_maxsize=total_pool_size,
+        policy=session.cloud_host_policy,
+        default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
     )
     session.mount("https://", adapter)
+    session.mount("http://", adapter)
 
     return session
 
@@ -137,11 +184,11 @@ class TokenManager:
   ) -> list[ScopeValidationResult]:   # backward compatibility
     """Authenticates all configured applications and validates scopes."""
     self.log_msg("info", f"Signing in {len(self.apps)} app(s) to Microsoft Entra ID...", current_logger)
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     validation_results: list[ScopeValidationResult] = []
 
     for client_id, client_secret in self.apps:
+      url = self._token_url()
       data = {
           "client_id": client_id,
           "scope": "https://graph.microsoft.com/.default",
@@ -149,15 +196,21 @@ class TokenManager:
           "grant_type": "client_credentials",
       }
       try:
-        # Hardened with explicit timeout.
+        # Hardened with explicit timeout and redirects disabled.
         response = self.session.post(
-            url, headers=headers, data=data, timeout=30.0
+            url,
+            headers=headers,
+            data=data,
+            timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+            allow_redirects=False,
         )
+        self._reject_oauth_redirect(response)
         response.raise_for_status()
 
         token_response = response.json()
         token = token_response["access_token"]
         redactor.register_secret(token)
+        canonical_tid = self._record_token_tenant_id(token)
         expires_in = token_response.get("expires_in", 3599)
 
         token_data = {
@@ -166,6 +219,8 @@ class TokenManager:
             "client_id": client_id,
             # Critical: "client_secret" stripped to prevent exposure.
         }
+        if canonical_tid:
+          token_data["tid"] = canonical_tid
 
         strict_check = bool(required_scopes or allowed_scopes is not None)
         validation_result: ScopeValidationResult | None = None
@@ -308,7 +363,7 @@ class TokenManager:
       self.log_msg("error", "Attempted refresh without internal stored secret.", current_logger)
       return False
 
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    url = self._token_url()
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     data = {
         "client_id": client_id,
@@ -317,21 +372,30 @@ class TokenManager:
         "grant_type": "client_credentials",
     }
     try:
-      # Hardened with explicit timeout.
+      # Hardened with explicit timeout and redirects disabled.
       response = self.session.post(
-          url, headers=headers, data=data, timeout=30.0
+          url,
+          headers=headers,
+          data=data,
+          timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+          allow_redirects=False,
       )
+      self._reject_oauth_redirect(response)
       response.raise_for_status()
       token_response = response.json()
 
       new_token = token_response["access_token"]
       redactor.register_secret(new_token)
+      canonical_tid = self._record_token_tenant_id(new_token)
       expires_in = token_response.get("expires_in", 3599)
       # Both fields are stored in one call so readers see a matching pair.
-      token_data.update(
-          token=new_token,
-          expires_at=time.time() + int(expires_in) - 900,
-      )
+      updates: dict[str, Any] = {
+          "token": new_token,
+          "expires_at": time.time() + int(expires_in) - 900,
+      }
+      if canonical_tid:
+        updates["tid"] = canonical_tid
+      token_data.update(**updates)
       return True
     except Exception as error:
       self.log_msg(

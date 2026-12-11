@@ -2,6 +2,7 @@ import random
 import threading
 
 from util import redactor
+from util import security_validators
 from util.auth_manager import TokenManager
 # Endpoint constants are defined once in util.constants and re-exported here.
 from util.constants import GRAPH_BASE_URL, GRAPH_BETA_URL, TOKEN_URL_TEMPLATE
@@ -161,7 +162,12 @@ class UrlInvoker():
             }
 
             try:
-                resp = session.post(batch_url, headers=headers, json=payload, timeout=180)
+                resp = session.post(
+                    batch_url,
+                    headers=headers,
+                    json=payload,
+                    timeout=(security_validators.DEFAULT_HTTP_TIMEOUT[0], 180),
+                )
                 if resp.status_code == 200:
                     auth_retries = 0
                     try:
@@ -314,6 +320,8 @@ class UrlInvoker():
                         f" {redactor.format_http_error(resp)}"
                     )
                     break
+            except security_validators.DisallowedHostError:
+                raise
             except Exception as e:
                 logger(
                     "Network Exception in batch (Attempt"

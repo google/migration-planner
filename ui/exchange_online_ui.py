@@ -3156,7 +3156,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           token = token_data["token"]
           headers = {"Authorization": f"Bearer {token}"}
 
-        r = session.get(url, headers=headers, timeout=60)
+        r = session.get(url, headers=headers, timeout=(10, 60))
         if r.status_code != 200:
           self.log_msg(
               f"[ERROR] Fetching tenant users failed with HTTP {r.status_code}:"
