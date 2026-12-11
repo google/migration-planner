@@ -126,6 +126,89 @@ class CertificateSetupFlowTest(CertAuthTestBase):
     self.modal.return_value = False
     self.assertFalse(self._ensure())
 
+  def test_cancelled_upload_is_offered_again_on_the_next_run(self):
+    self.use_keyring()
+    self.modal.return_value = False
+    self.assertFalse(self._ensure())
+    generated = self.modal.call_args.args[1]
+    self.modal.reset_mock()
+    self.progress.reset_mock()
+    self.modal.return_value = True
+
+    ready = self._ensure()
+
+    self.assertTrue(ready)
+    kwargs = self._modal_kwargs()
+    self.assertEqual(kwargs["reason"], "pending")
+    self.assertIsNone(kwargs["previous"])
+    self.assertEqual(
+        self.modal.call_args.args[1].info.sha1_thumbprint,
+        generated.info.sha1_thumbprint,
+    )
+    self.progress.assert_not_called()
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+    self.assertFalse(status.upload_pending)
+
+  def test_upload_offered_again_can_be_cancelled_again(self):
+    self.use_keyring()
+    self.modal.return_value = False
+    self.assertFalse(self._ensure())
+    self.modal.reset_mock()
+
+    ready = self._ensure()
+
+    self.assertFalse(ready)
+    self.assertEqual(self._modal_kwargs()["reason"], "pending")
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+    self.assertTrue(status.upload_pending)
+
+  def test_confirmed_upload_is_not_offered_again(self):
+    self.use_keyring()
+    self.assertTrue(self._ensure())
+    self.modal.reset_mock()
+
+    ready = self._ensure()
+
+    self.assertTrue(ready)
+    self.modal.assert_not_called()
+
+  def test_session_only_certificate_upload_is_offered_again(self):
+    self.use_store(credential_store.SessionCredentialStore())
+    self.modal.return_value = False
+    with mock.patch.object(
+        helpers, "PassphraseDialog", _fake_dialog(action="session_only")
+    ):
+      self.assertFalse(self._ensure())
+    generated = self.modal.call_args.args[1]
+    self.modal.reset_mock()
+    self.modal.return_value = True
+
+    ready = self._ensure()
+
+    self.assertTrue(ready)
+    self.assertEqual(self._modal_kwargs()["reason"], "pending")
+    self.assertIs(self.modal.call_args.args[1], generated)
+
+  def test_upload_stays_pending_when_confirmation_cannot_be_recorded(self):
+    self.use_keyring()
+    with mock.patch.object(
+        cert_auth, "confirm_certificate_upload", side_effect=OSError("disk")
+    ):
+      ready = self._ensure()
+
+    self.assertTrue(ready)
+    status = cert_auth.get_certificate_status(TENANT, CLIENT)
+    self.assertTrue(status.upload_pending)
+
+  def test_upload_text_for_certificate_waiting_for_upload(self):
+    self.use_keyring()
+    loaded = cert_auth.generate_certificate(TENANT, CLIENT, upload_pending=True)
+
+    text = helpers._upload_intro_text("pending", loaded, None)
+
+    self.assertIn("waiting to be uploaded", text)
+    self.assertIn("It is valid until", text)
+
   def test_legacy_folder_is_listed_and_removed_after_check(self):
     self.use_keyring()
     legacy_dir = self.root / "project" / "certificate" / f"{TENANT}_{CLIENT}"

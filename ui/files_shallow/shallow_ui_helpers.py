@@ -459,6 +459,11 @@ def _upload_intro_text(
     )
   elif reason == "replacement":
     lead = "A replacement certificate has been generated for this app."
+  elif reason == "pending":
+    lead = (
+        "The certificate generated earlier for this app is waiting to be"
+        " uploaded."
+    )
   else:
     lead = "A new certificate has been generated for SharePoint app-only access."
   return f"{lead} It is valid until {expires}."
@@ -498,7 +503,7 @@ def _show_cert_upload_instructions_modal(
     reason: str = "new",
     previous: Optional[cert_auth.CertificateInfo] = None,
 ) -> bool:
-  """Shows upload instructions for a newly generated certificate.
+  """Shows upload instructions for a certificate that is waiting for upload.
 
   Returns:
     True once the user confirms the upload and certificate.pem still matches
@@ -756,7 +761,7 @@ def _generate_app_certificate(tool, tenant_id: str, client_id: str, ctk):
       "Generating Certificate",
       f"Generating a certificate for {label}",
       lambda: cert_auth.generate_certificate(
-          tenant_id, client_id, passphrase=passphrase
+          tenant_id, client_id, passphrase=passphrase, upload_pending=True
       ),
   )
   if isinstance(error, credential_store.CredentialStoreError):
@@ -795,6 +800,22 @@ def _log_legacy_reminder(tool, legacy) -> None:
   )
 
 
+def _record_upload_confirmed(tool, tenant_id: str, client_id: str, loaded) -> None:
+  """Records and logs that the user confirmed the certificate upload."""
+  label = _app_label(client_id)
+  try:
+    cert_auth.confirm_certificate_upload(tenant_id, client_id)
+  except (OSError, ValueError) as err:
+    # The upload instructions are shown again on the next run.
+    logger.warning(
+        "Could not record the certificate upload for %s: %s", label, err
+    )
+  tool.log_msg(
+      f"Certificate upload confirmed for {label} (thumbprint"
+      f" {loaded.info.sha1_thumbprint})."
+  )
+
+
 def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
   """Returns a ready certificate for one app, or None if the user cancels."""
   label = _app_label(client_id)
@@ -823,6 +844,16 @@ def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
     if action == "cancel":
       return None
     if action == "loaded":
+      if status.upload_pending:
+        # The upload of this certificate was not confirmed in an earlier run,
+        # so the instructions are shown again before it is used.
+        if not _show_cert_upload_instructions_modal(
+            tool, loaded, client_id, ctk, reason="pending", previous=None
+        ):
+          return None
+        _record_upload_confirmed(tool, tenant_id, client_id, loaded)
+        _log_legacy_reminder(tool, legacy)
+        return loaded
       if status.state is cert_auth.CertificateState.VALID or not (
           _confirm_renewal(tool, client_id, loaded.info)
       ):
@@ -848,10 +879,7 @@ def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
       tool, loaded, client_id, ctk, reason=reason, previous=previous
   ):
     return None
-  tool.log_msg(
-      f"Certificate upload confirmed for {label} (thumbprint"
-      f" {loaded.info.sha1_thumbprint})."
-  )
+  _record_upload_confirmed(tool, tenant_id, client_id, loaded)
   if reason != "legacy":
     _log_legacy_reminder(tool, legacy)
   return loaded
@@ -862,6 +890,8 @@ def ensure_certificates_and_prompt(tool, config, ctk) -> bool:
 
   - A valid saved certificate is unlocked from the OS credential store and
     used without prompting.
+  - A saved certificate whose upload was not confirmed in an earlier run is
+    kept, and its upload instructions are shown again before it is used.
   - A certificate within the renewal window can be replaced now or kept for
     this scan.
   - A missing, expired or unusable certificate is generated again and the

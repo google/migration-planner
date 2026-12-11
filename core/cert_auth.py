@@ -34,6 +34,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import stat
 import threading
 from typing import Optional
 
@@ -64,6 +65,9 @@ MIN_PASSPHRASE_LENGTH = 12
 
 CERT_FILENAME = "certificate.pem"
 PFX_FILENAME = "certificate.pfx"
+# Present from the time a certificate is generated for upload until the user
+# confirms that it was uploaded to Microsoft Entra ID.
+UPLOAD_PENDING_FILENAME = "upload_pending"
 COMMON_NAME_PREFIX = "MigrationPlanner SharePoint"
 LEGACY_DIR_NAME = "certificate"
 LEGACY_CERT_FILENAME = "certificate.pem"
@@ -108,6 +112,7 @@ class CertificatePaths:
   directory: Path
   pem_path: Path
   pfx_path: Path
+  upload_pending_path: Path
 
 
 @dataclasses.dataclass(frozen=True)
@@ -117,6 +122,9 @@ class CertificateStatus:
   state: CertificateState
   paths: CertificatePaths
   info: Optional[CertificateInfo] = None
+  # True when the certificate was generated for upload and the upload has not
+  # been confirmed yet.
+  upload_pending: bool = False
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -219,6 +227,7 @@ def get_cert_paths(tenant_id: str, client_id: str) -> CertificatePaths:
       directory=directory,
       pem_path=directory / CERT_FILENAME,
       pfx_path=directory / PFX_FILENAME,
+      upload_pending_path=directory / UPLOAD_PENDING_FILENAME,
   )
 
 
@@ -259,6 +268,37 @@ def _read_certificate(path: Path) -> x509.Certificate:
   )
 
 
+def _upload_record_mode(paths: CertificatePaths) -> Optional[int]:
+  """Returns the file mode of the entry at the upload record path, if any."""
+  try:
+    return os.lstat(paths.upload_pending_path).st_mode
+  except OSError:
+    return None
+
+
+def _has_upload_record(paths: CertificatePaths) -> bool:
+  """Returns True when the upload record is present as a regular file.
+
+  Any other kind of entry with that name is not an upload record and is left
+  alone.
+  """
+  mode = _upload_record_mode(paths)
+  return mode is not None and stat.S_ISREG(mode)
+
+
+def _write_upload_record(paths: CertificatePaths, client_id: str) -> None:
+  """Writes the upload record, unless a directory already has its name."""
+  mode = _upload_record_mode(paths)
+  if mode is not None and stat.S_ISDIR(mode):
+    logger.warning(
+        "Upload status for %s is not tracked: %s is a directory.",
+        _app_label(client_id),
+        paths.upload_pending_path,
+    )
+    return
+  file_security.write_private_bytes(paths.upload_pending_path, b"")
+
+
 def _get_session_certificate(storage_key: str) -> Optional[LoadedCertificate]:
   with _session_lock:
     return _session_certificates.get(storage_key)
@@ -290,16 +330,24 @@ def get_certificate_status(
         or session.info.sha256_thumbprint != info.sha256_thumbprint
     ):
       return CertificateStatus(CertificateState.SESSION_ONLY, paths, info)
-  return CertificateStatus(evaluate_certificate(info, now), paths, info)
+  return CertificateStatus(
+      evaluate_certificate(info, now),
+      paths,
+      info,
+      upload_pending=_has_upload_record(paths),
+  )
 
 
 def check_certificate_exists(tenant_id: str, client_id: str) -> bool:
-  """Returns True when a valid certificate outside the renewal window is saved."""
+  """Returns True when a valid, uploaded certificate is saved.
+
+  The certificate is outside the renewal window and its upload was confirmed.
+  """
   try:
     status = get_certificate_status(tenant_id, client_id)
   except (OSError, ValueError):
     return False
-  return status.state is CertificateState.VALID
+  return status.state is CertificateState.VALID and not status.upload_pending
 
 
 def _build_certificate(
@@ -352,6 +400,7 @@ def generate_certificate(
     *,
     passphrase: Optional[str] = None,
     now: Optional[datetime.datetime] = None,
+    upload_pending: bool = False,
 ) -> LoadedCertificate:
   """Generates a key pair and self-signed certificate, replacing any saved one.
 
@@ -366,6 +415,9 @@ def generate_certificate(
     client_id: Application (client) ID.
     passphrase: Passphrase for session storage, or None.
     now: Issue time override, for tests.
+    upload_pending: Records that the certificate still has to be uploaded to
+      Microsoft Entra ID. The record stays until confirm_certificate_upload()
+      is called, so a later run can show the upload instructions again.
 
   Returns:
     The new certificate with its private key object.
@@ -400,6 +452,14 @@ def generate_certificate(
     store.delete(credential_key)
 
   file_security.ensure_private_dir(str(paths.directory))
+  # The upload record is written before the certificate files, so a saved
+  # certificate is never left without it.
+  if upload_pending:
+    _write_upload_record(paths, client_id)
+  else:
+    file_security.remove_private_file(
+        paths.upload_pending_path, paths.directory
+    )
   if pfx_passphrase is not None:
     file_security.write_private_bytes(
         paths.pfx_path, _serialize_pfx(private_key, certificate, pfx_passphrase)
@@ -552,6 +612,17 @@ def load_certificate(
   )
 
 
+def confirm_certificate_upload(tenant_id: str, client_id: str) -> None:
+  """Records that the saved certificate was uploaded to Microsoft Entra ID.
+
+  Raises:
+    ValueError: The tenant or client ID is invalid.
+    OSError: The upload record could not be removed.
+  """
+  paths = get_cert_paths(tenant_id, client_id)
+  file_security.remove_private_file(paths.upload_pending_path, paths.directory)
+
+
 def verify_public_certificate_file(loaded: LoadedCertificate) -> bool:
   """Returns True when certificate.pem on disk matches the in-memory certificate."""
   try:
@@ -632,7 +703,7 @@ def remove_local_certificate(tenant_id: str, client_id: str) -> bool:
   paths = get_cert_paths(tenant_id, client_id)
   storage_key = identifiers.certificate_storage_key(tenant_id, client_id)
   removed = False
-  for path in (paths.pfx_path, paths.pem_path):
+  for path in (paths.pfx_path, paths.pem_path, paths.upload_pending_path):
     removed = file_security.remove_private_file(path, paths.directory) or removed
   file_security.remove_dir_if_empty(
       paths.directory, local_storage.get_certificates_dir()
