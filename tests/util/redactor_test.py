@@ -53,6 +53,53 @@ class RedactorTest(unittest.TestCase):
     self.assertNotIn("%2B", sanitized)
     self.assertEqual(sanitized, "raw=<SECRET> encoded=<SECRET>")
 
+  def test_register_secret_skips_token_shaped_values_and_keeps_them_masked(self):
+    redactor.register_secret("client-secret-value-1")
+    self.assertEqual(redactor.sanitize_secrets("s=client-secret-value-1"), "s=<SECRET>")
+    compiled = redactor._DEFAULT_REDACTOR._secrets_pattern
+    self.assertIsNotNone(compiled)
+
+    tokens = [
+        f"eyJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLXtpfSJ9{i:04d}.c2lnbmF0dXJl{i:04d}"
+        for i in range(1000)
+    ]
+    with mock.patch("util.redactor.re.compile", wraps=redactor.re.compile) as mock_compile:
+      for token in tokens:
+        redactor.register_secret(token)
+      line = redactor.sanitize_secrets(
+          f"refreshed token={tokens[0]} then {tokens[-1]}; s=client-secret-value-1"
+      )
+      self.assertEqual(mock_compile.call_count, 0)
+
+    self.assertEqual(line, "refreshed token=<SECRET> then <SECRET>; s=<SECRET>")
+    self.assertFalse(redactor._DEFAULT_REDACTOR._secrets_dirty)
+    self.assertIs(redactor._DEFAULT_REDACTOR._secrets_pattern, compiled)
+    self.assertEqual(
+        redactor._DEFAULT_REDACTOR._secrets,
+        {"client-secret-value-1"},
+    )
+
+  def test_unregistered_tokens_are_masked_in_full(self):
+    samples = [
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signaturePart99",
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signature-ends-with-dash-",
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signature_ends_with_underscore_",
+    ]
+    for token in samples:
+      with self.subTest(token=token):
+        self.assertEqual(
+            redactor.sanitize_secrets(f"token {token} done"), "token <SECRET> done"
+        )
+        self.assertEqual(redactor.sanitize_secrets(f"'{token}'"), "'<SECRET>'")
+
+  def test_register_secret_still_registers_non_token_values(self):
+    for value in ["passphrase.with.two.dots", "eyJ-not-a-token", "p@ss/w0rd+1"]:
+      redactor.register_secret(value)
+    sanitized = redactor.sanitize_secrets(
+        "a=passphrase.with.two.dots b=eyJ-not-a-token c=p@ss/w0rd+1 d=p%40ss%2Fw0rd%2B1"
+    )
+    self.assertEqual(sanitized, "a=<SECRET> b=<SECRET> c=<SECRET> d=<SECRET>")
+
   def test_sanitize_secrets_masks_bearer_jwt_and_preserves_home_dir(self):
     jwt_token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signaturePart99"
     home = os.path.expanduser("~")
