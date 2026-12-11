@@ -25,6 +25,7 @@ import typing
 
 import aiohttp
 import requests
+from util import security_validators
 from util.auth_manager import TokenManager
 from util.rate_limiter import HybridLimiter
 from util.state_registry import MetricsRegistry
@@ -93,7 +94,10 @@ class GraphBatchClient:
         start_time = time.monotonic()
         # Hardened network timeout guard.
         response = session.post(
-            batch_url, headers=headers, json=payload, timeout=timeout_val
+            batch_url,
+            headers=headers,
+            json=payload,
+            timeout=(security_validators.DEFAULT_HTTP_TIMEOUT[0], timeout_val),
         )
         latency = time.monotonic() - start_time
 
@@ -211,6 +215,8 @@ class GraphBatchClient:
           raise ConnectionError(
               f"Terminal outer batch failure code {response.status_code}"
           )
+      except security_validators.DisallowedHostError:
+        raise
       except Exception as error:
         # Catch specific connection errors without swallowing.
         last_exception = error
@@ -266,7 +272,11 @@ class GraphBatchClient:
       request_headers = {**headers, "Authorization": f"Bearer {sent_token}"}
       try:
         start_call = time.monotonic()
-        response = session.get(url, headers=request_headers, timeout=30.0)
+        response = session.get(
+            url,
+            headers=request_headers,
+            timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+        )
         latency = time.monotonic() - start_call
         metrics.record_api_call(latency, response.status_code)
 
@@ -296,6 +306,8 @@ class GraphBatchClient:
         else:
           self._log(f"WARNING: API call to {url} returned unexpected status {response.status_code}: {response.text[:200]}")
           time.sleep(backoff * retries)
+      except security_validators.DisallowedHostError:
+        raise
       except Exception as error:
         last_exception = error
         self._log(f"GET operation exception encountered on {url}: {error}")
@@ -334,8 +346,15 @@ class GraphBatchClient:
         request_headers = {**headers, "Authorization": f"Bearer {sent_token}"}
         try:
           start_call = time.monotonic()
+          connect_timeout, read_timeout = (
+              security_validators.DEFAULT_HTTP_TIMEOUT
+          )
+          async_timeout = aiohttp.ClientTimeout(
+              sock_connect=float(connect_timeout),
+              sock_read=float(read_timeout),
+          )
           async with session.get(
-              url, headers=request_headers, timeout=30.0
+              url, headers=request_headers, timeout=async_timeout
           ) as response:
             status = response.status
             latency = time.monotonic() - start_call
@@ -376,6 +395,8 @@ class GraphBatchClient:
           else:
             self._log(f"WARNING: Async API call to {url} returned unexpected status {status}")
             await asyncio.sleep(backoff * retries)
+        except security_validators.DisallowedHostError:
+          raise
         except Exception as error:
           last_exception = error
           self._log(f"Async exception trapped on {url}: {error}")

@@ -15,6 +15,7 @@ from util.utils import ScanConfig, Bucket, FileSizeDistribution, LargeResource, 
 from util.enums import FailureType, ResourceType
 from util.thread_safe_ds import ThreadSafeMap, ThreadSafeSortedSet, AtomicInt
 from util import file_encryption_detector
+from util import security_validators
 from util.constants import ENCRYPTED_FILE_ETA_MULTIPLIER
 
 import traceback
@@ -787,7 +788,7 @@ class FileEstimator(Estimator):
                     max_attempts = self.config.retries + 1
                     while attempts < max_attempts and not self.is_hard_stop_requested():
                         try:
-                            r = session.get(url, headers=headers, timeout=180)
+                            r = session.get(url, headers=headers, timeout=(10, 180))
                             if r.status_code != 200:
                                 raise Exception(f"Error in fetching site : {r.status_code}")
                             d = r.json()
@@ -1170,7 +1171,7 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=180)
+                        r = session.get(url, headers=headers, timeout=(10, 180))
                         if r.status_code != 200:
                             try:
                                 detail = r.json().get("error", {}).get("message", "")
@@ -1454,7 +1455,7 @@ class FileEstimator(Estimator):
             }
             
             try:
-                with session.get(url, headers=headers, timeout=60, stream=True) as r:
+                with session.get(url, headers=headers, timeout=(10, 60), stream=True) as r:
                     if r.status_code in (200, 206):  # 206 Partial Content
                         buf = bytearray()
                         truncated = False
@@ -2329,7 +2330,7 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=60)
+                        r = session.get(url, headers=headers, timeout=(10, 60))
                         if r.status_code == 200:
                             return email, r.json()
                         elif r.status_code == 404:
@@ -2390,8 +2391,12 @@ class FileEstimator(Estimator):
         
         def fetch_site_id(site_url):
             try:
-                parsed = urllib.parse.urlparse(site_url)
-                hostname = parsed.netloc
+                validated_url = security_validators.validate_sharepoint_url(
+                    site_url,
+                    policy=getattr(session, "cloud_host_policy", None),
+                )
+                parsed = urllib.parse.urlparse(validated_url)
+                hostname = (parsed.hostname or "").lower()
                 path = parsed.path
                 if path.endswith("/"):
                     path = path[:-1]
@@ -2402,7 +2407,7 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=60)
+                        r = session.get(url, headers=headers, timeout=(10, 60))
                         if r.status_code == 200:
                             return site_url, r.json()
                         elif r.status_code == 404:

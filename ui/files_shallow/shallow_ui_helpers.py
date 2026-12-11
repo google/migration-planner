@@ -25,12 +25,12 @@ from typing import Optional
 from urllib.parse import urlparse
 import pandas as pd
 import requests
-from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from core import cert_auth
 from util import credential_store
 from util import identifiers
 from util import redactor
+from util import security_validators
 from util.auth_manager import TokenManager
 from util.constants import (
     COLOR_BACKGROUND,
@@ -1237,7 +1237,14 @@ def _apply_preflight_retry_policy(session) -> None:
       respect_retry_after_header=False,
       raise_on_status=False,
   )
-  session.mount("https://", HTTPAdapter(max_retries=retry))
+  policy = getattr(session, "cloud_host_policy", None)
+  adapter = security_validators.AllowlistedHTTPAdapter(
+      max_retries=retry,
+      policy=policy,
+      default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+  )
+  session.mount("https://", adapter)
+  session.mount("http://", adapter)
 
 
 def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
@@ -1280,7 +1287,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
       resp = graph_manager.session.get(
           f"{GRAPH_BASE_URL}/sites/root?$select=webUrl",
           headers={"Authorization": f"Bearer {graph_token['token']}"},
-          timeout=30.0,
+          timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
       )
       _raise_if_throttled(resp, _STAGE_RESOLVE_DOMAIN)
       if resp.status_code != 200:
@@ -1290,9 +1297,13 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
         )
       web_url = resp.json().get("webUrl", "")
 
-    domain = urlparse(web_url).netloc
+    try:
+      validated_web_url = security_validators.validate_sharepoint_url(web_url)
+    except ValueError as err:
+      return False, f"Unable to resolve SharePoint domain: {err}"
+    domain = (urlparse(validated_web_url).hostname or "").lower()
     if not domain:
-      return False, f"Unable to resolve SharePoint domain from '{web_url}'."
+      return False, "Unable to resolve SharePoint domain."
 
     with CertTokenManager(
         tenant_id=config.tenant_id,
@@ -1318,7 +1329,8 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
                 "Authorization": f"Bearer {token_data['token']}",
                 "Accept": "application/json;odata=nometadata",
             },
-            timeout=30.0,
+            timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+            allow_redirects=False,
         )
         _raise_if_throttled(resp, _STAGE_SHAREPOINT)
         if resp.status_code != 200:

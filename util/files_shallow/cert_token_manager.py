@@ -29,8 +29,9 @@ import requests
 
 from core import cert_auth
 from util import redactor
+from util import security_validators
 from util.auth_manager import TokenManager
-from util.constants import THROTTLING_STATUS_CODES, TOKEN_URL_TEMPLATE
+from util.constants import THROTTLING_STATUS_CODES
 from util.scope_validator import validate_sharepoint_token_roles
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ class CertTokenManager(TokenManager):
     """Creates an RS256 signed JWT assertion for Microsoft Entra ID."""
     loaded = self._load_certificate(client_id)
 
-    token_url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    token_url = self._token_url()
     now = int(time.time())
     thumbprint_bytes = bytes.fromhex(loaded.info.sha1_thumbprint)
     x5t = (
@@ -163,6 +164,12 @@ class CertTokenManager(TokenManager):
     signature_b64 = base64.urlsafe_b64encode(signature).rstrip(b"=")
     return (signing_input + b"." + signature_b64).decode("ascii")
 
+  def _validate_domain(self, sharepoint_domain: str) -> str:
+    policy = getattr(self.session, "cloud_host_policy", None)
+    return security_validators.validate_sharepoint_domain(
+        sharepoint_domain, policy=policy
+    )
+
   def _acquire_token_for_domain(
       self,
       client_id: str,
@@ -170,7 +177,8 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
   ) -> Dict[str, Any]:
     """Acquires an OAuth2 access token for a specific SharePoint domain."""
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
+    sharepoint_domain = self._validate_domain(sharepoint_domain)
+    url = self._token_url()
     assertion = self._create_client_assertion(client_id)
     scope = f"https://{sharepoint_domain}/.default"
     data = {
@@ -186,12 +194,18 @@ class CertTokenManager(TokenManager):
 
     try:
       response = self.session.post(
-          url, headers=headers, data=data, timeout=30.0
+          url,
+          headers=headers,
+          data=data,
+          timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+          allow_redirects=False,
       )
+      self._reject_oauth_redirect(response)
       response.raise_for_status()
       token_resp = response.json()
       access_token = token_resp["access_token"]
       redactor.register_secret(access_token)
+      canonical_tid = self._record_token_tenant_id(access_token)
       redactor.register_context(sites=[f"https://{sharepoint_domain}"])
       expires_in = int(token_resp.get("expires_in", 3599))
 
@@ -230,7 +244,7 @@ class CertTokenManager(TokenManager):
             decode_err,
         )
 
-      return {
+      token_slot: Dict[str, Any] = {
           "token": access_token,
           "expires_at": time.time() + expires_in - 600,
           "client_id": client_id,
@@ -239,6 +253,9 @@ class CertTokenManager(TokenManager):
           "unexpected_roles": unexpected_roles,
           "high_privilege_roles": high_privilege_roles,
       }
+      if canonical_tid:
+        token_slot["tid"] = canonical_tid
+      return token_slot
     except requests.exceptions.RequestException as error:
       error_detail = ""
       status_code = None
@@ -280,6 +297,7 @@ class CertTokenManager(TokenManager):
           "Missing credentials: Tenant ID, Client ID, and Client Secret"
           " are required."
       )
+    sharepoint_domain = self._validate_domain(sharepoint_domain)
     with self._lock:
       if sharepoint_domain in self._domain_queues:
         return
@@ -312,6 +330,7 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
   ) -> Dict[str, Any]:
     """Checks out a valid token slot for the given SharePoint domain."""
+    sharepoint_domain = self._validate_domain(sharepoint_domain)
     if sharepoint_domain not in self._domain_queues:
       self.ensure_domain_authenticated(sharepoint_domain, current_logger)
 

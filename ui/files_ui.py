@@ -19,6 +19,7 @@ from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
 from util import dependency_guard
 from util import provenance
 from util import run_logger
+from util import security_validators
 import json
 import pandas as pd
 import math
@@ -135,7 +136,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     return bool(re.match(r'^[^@]+@[^@]+\.[^@]+$', val))
 
   def _is_valid_url(self, val):
-    return val.startswith("http://") or val.startswith("https://")
+    try:
+      security_validators.validate_sharepoint_url(val)
+      return True
+    except ValueError:
+      return False
 
   # ==========================
   # VIEW: CONFIGURATION

@@ -25,6 +25,7 @@ import pandas as pd
 import requests
 
 from util import redactor
+from util import security_validators
 from util.constants import GRAPH_BASE_URL
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -35,7 +36,9 @@ _NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _PLAIN_EMAIL_RE = re.compile(
     r"^[+-][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
 )
-DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (10, 30)
+DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (
+    security_validators.DEFAULT_HTTP_TIMEOUT
+)
 _MAX_ERROR_TEXT_LEN = 300
 
 
@@ -211,6 +214,8 @@ def resolve_users_from_csv(
             break
           except (requests.RequestException, ValueError) as exc:
             lookup_error = _summarize_exception(exc)
+            if isinstance(exc, security_validators.DisallowedHostError):
+              break
             if attempt < 2:
               manager.return_token_slot(token_data)
               token_data = None

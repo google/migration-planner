@@ -1567,7 +1567,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
       self.responses = responses
       self.requested = []
 
-    def get(self, url, headers=None, timeout=None):
+    def get(self, url, headers=None, timeout=None, allow_redirects=None):
+      del headers, timeout, allow_redirects
       self.requested.append(url)
       for fragment, resp in self.responses.items():
         if fragment in url:
