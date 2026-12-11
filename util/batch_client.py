@@ -16,6 +16,7 @@
 
 import asyncio
 import logging
+import math
 import os
 import random
 import threading
@@ -31,6 +32,25 @@ from util.state_registry import MetricsRegistry
 
 
 logger = logging.getLogger(__name__)
+
+MAX_RETRY_AFTER_SEC = 300.0
+
+
+def _parse_retry_after(
+    raw_value: Any,
+    default: float,
+    max_wait: float = MAX_RETRY_AFTER_SEC,
+) -> float:
+  """Parses a numeric Retry-After header, rejecting negative/NaN/inf and clamping."""
+  if raw_value is None:
+    return min(max(0.0, float(default)), max_wait)
+  try:
+    parsed = float(raw_value)
+  except (ValueError, TypeError):
+    return min(max(0.0, float(default)), max_wait)
+  if not math.isfinite(parsed) or parsed < 0:
+    return min(max(0.0, float(default)), max_wait)
+  return min(parsed, max_wait)
 
 
 class GraphBatchClient:
@@ -122,10 +142,11 @@ class GraphBatchClient:
             status = response_item.get("status")
             if status == 429:
               headers_429 = response_item.get("headers", {})
-              try:
-                wait_sec = int(float(headers_429.get("Retry-After", 0)))
-              except (ValueError, TypeError):
-                wait_sec = 2
+              raw_retry_after = headers_429.get("Retry-After")
+              if raw_retry_after is None:
+                wait_sec = 0.0
+              else:
+                wait_sec = _parse_retry_after(raw_retry_after, default=2.0)
               retry_after_delay = max(retry_after_delay, wait_sec)
               if request_id in current_batch_map:
                 next_retry_requests.append(current_batch_map[request_id])
@@ -173,16 +194,11 @@ class GraphBatchClient:
         elif response.status_code == 429:
           if stop_event and stop_event.is_set():
             break
-          try:
-            raw_retry_after_seconds = int(
-                float(response.headers.get("Retry-After", 5))
-            )
-          except (ValueError, TypeError):
-            raw_retry_after_seconds = 5 * current_try
-
-          wait = min(float(raw_retry_after_seconds), 300.0) + random.uniform(
-              0, 1.0
-          )
+          raw_header = response.headers.get("Retry-After")
+          default_wait = 5.0 if raw_header is None else float(5 * current_try)
+          wait = _parse_retry_after(
+              raw_header, default=default_wait
+          ) + random.uniform(0, 1.0)
           self._log(f"Outer Batch 429 Throttled. Pausing for {wait:.1f}s")
           if _sleep(wait):
             break
@@ -280,11 +296,11 @@ class GraphBatchClient:
           ):
             time.sleep(1.0)
         elif response.status_code == 429:
-          try:
-            retry_after = int(float(response.headers.get("Retry-After", 0)))
-          except (ValueError, TypeError):
-            retry_after = backoff * retries
-          retry_val = retry_after or (backoff * retries)
+          fallback_wait = min(float(backoff * retries), MAX_RETRY_AFTER_SEC)
+          parsed = _parse_retry_after(
+              response.headers.get("Retry-After"), default=fallback_wait
+          )
+          retry_val = parsed if parsed > 0 else fallback_wait
           self._log(f"429 Throttle active. Sleeping {retry_val:.1f}s")
           time.sleep(retry_val)
         elif response.status_code in [500, 502, 503, 504]:
@@ -361,10 +377,9 @@ class GraphBatchClient:
             if refreshed:
               await asyncio.sleep(1.0)
           elif status == 429:
-            try:
-              retry_after = int(float(response_headers.get("Retry-After", 5)))
-            except (ValueError, TypeError):
-              retry_after = 5
+            retry_after = _parse_retry_after(
+                response_headers.get("Retry-After"), default=5.0
+            )
             self._log(f"Async 429 detected. Suspending {retry_after:.1f}s")
             await asyncio.sleep(retry_after)
           elif status in [500, 502, 503, 504]:
