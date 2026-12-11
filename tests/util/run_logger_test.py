@@ -384,6 +384,98 @@ class RunLoggerTest(unittest.TestCase):
         self.assertIsNone(inst.chk_redact_pii)
         self.assertIsNone(inst.btn_cleanup_data)
 
+  def test_atomic_log_creation_retries_on_existing_file_and_dangling_symlink(self):
+    fixed_dt = mock.Mock()
+    fixed_dt.strftime.return_value = "20261210_120000"
+    with tempfile.TemporaryDirectory() as tmpdir:
+      first_path = os.path.join(tmpdir, "files_20261210_120000.log")
+      second_path = os.path.join(tmpdir, "files_20261210_120000_1.log")
+      expected_path = os.path.join(tmpdir, "files_20261210_120000_2.log")
+
+      with open(first_path, "w", encoding="utf-8") as f:
+        f.write("existing run log\n")
+
+      dangling_target = os.path.join(tmpdir, "should_never_be_created.txt")
+      if os.name == "posix":
+        os.symlink(dangling_target, second_path)
+      else:
+        with open(second_path, "w", encoding="utf-8") as f:
+          f.write("existing second run log\n")
+
+      with (
+          mock.patch.object(run_logger, "LOGS_DIR", tmpdir),
+          mock.patch.object(run_logger, "datetime") as mock_datetime,
+      ):
+        mock_datetime.now.return_value = fixed_dt
+        log_path = run_logger.start_run("files")
+        run_logger.log("fresh run entry")
+        run_logger.end_run()
+
+      self.assertEqual(log_path, expected_path)
+      self.assertFalse(os.path.exists(dangling_target))
+      with open(first_path, "r", encoding="utf-8") as f:
+        self.assertEqual(f.read(), "existing run log\n")
+      with open(expected_path, "r", encoding="utf-8") as f:
+        self.assertIn("fresh run entry", f.read())
+      if os.name == "posix":
+        self.assertEqual(stat.S_IMODE(os.stat(expected_path).st_mode), 0o600)
+
+  def test_start_run_falls_back_to_stderr_when_logs_dir_is_symlink(self):
+    if os.name != "posix":
+      self.skipTest("Symlink directory test requires POSIX")
+    stderr_buf = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmpdir:
+      real_dir = os.path.join(tmpdir, "real_logs")
+      os.makedirs(real_dir)
+      link_dir = os.path.join(tmpdir, "link_logs")
+      os.symlink(real_dir, link_dir)
+
+      with (
+          mock.patch.object(run_logger, "LOGS_DIR", link_dir),
+          mock.patch("sys.stderr", stderr_buf),
+      ):
+        log_path = run_logger.start_run("files")
+        run_logger.end_run()
+
+      self.assertIsNone(log_path)
+      self.assertEqual(os.listdir(real_dir), [])
+      self.assertIn("symbolic link", stderr_buf.getvalue())
+
+  def test_export_to_rejects_symlinks_and_enforces_0600_permissions(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch.object(run_logger, "LOGS_DIR", tmpdir):
+        run_logger.start_run("files")
+        run_logger.log("hello exported log")
+
+        if os.name == "posix":
+          real_target = os.path.join(tmpdir, "real_target.log")
+          with open(real_target, "w", encoding="utf-8") as f:
+            f.write("original content")
+          live_link = os.path.join(tmpdir, "live_link.log")
+          os.symlink(real_target, live_link)
+          with self.assertRaises(OSError):
+            run_logger.export_to(live_link)
+          with open(real_target, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "original content")
+
+          dangling_target = os.path.join(tmpdir, "dangling_target.log")
+          dangling_link = os.path.join(tmpdir, "dangling_link.log")
+          os.symlink(dangling_target, dangling_link)
+          with self.assertRaises(OSError):
+            run_logger.export_to(dangling_link)
+          self.assertFalse(os.path.exists(dangling_target))
+
+        export_path = os.path.join(tmpdir, "safe_export.log")
+        run_logger.export_to(export_path)
+        if os.name == "posix":
+          self.assertEqual(stat.S_IMODE(os.stat(export_path).st_mode), 0o600)
+          # Overwriting an existing file with looser permissions tightens it back to 0600.
+          os.chmod(export_path, 0o644)
+          run_logger.export_to(export_path)
+          self.assertEqual(stat.S_IMODE(os.stat(export_path).st_mode), 0o600)
+
+        run_logger.end_run()
+
 
 if __name__ == "__main__":
   unittest.main()
