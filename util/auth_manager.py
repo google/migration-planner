@@ -14,18 +14,23 @@
 
 """Decoupled OAuth2 credential rotation and token validation handlers."""
 
+from collections.abc import Mapping
 import logging
 import queue
+import re
 import threading
 import time
 import types
 from typing import Any, Callable, Hashable, Iterable, Sequence
+from urllib import parse as urllib_parse
 
+import msal
+from msal import exceptions as msal_exceptions
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from util import redactor
-from util.constants import TOKEN_URL_TEMPLATE
+from util.constants import AUTHORITY_URL_TEMPLATE, GRAPH_DEFAULT_SCOPE
 from util.scope_validator import ScopeSpec, ScopeValidationResult, decode_jwt_roles, validate_token_roles
 
 
@@ -34,6 +39,26 @@ logger = logging.getLogger(__name__)
 # Token requests sent for one group of workers that wait on the same renewal:
 # the request they waited on, plus one follow-up.
 _REQUESTS_PER_WAITING_GROUP = 2
+
+_TOKEN_REQUEST_TIMEOUT_SECONDS = 30.0
+_MSAL_LOGGER_NAME = "msal"
+_AUTHORITY_HOST = (
+    urllib_parse.urlsplit(AUTHORITY_URL_TEMPLATE.format("tenant")).hostname or ""
+).lower()
+_TENANT_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_DISALLOWED_TENANT_SEGMENTS = frozenset({".", "..", "adfs", "dstsv2"})
+
+
+def _silence_msal_logger() -> None:
+  """Keeps MSAL's internal loggers silent so token outcomes are logged only here."""
+  msal_logger = logging.getLogger(_MSAL_LOGGER_NAME)
+  if not any(isinstance(h, logging.NullHandler) for h in msal_logger.handlers):
+    msal_logger.addHandler(logging.NullHandler())
+  msal_logger.propagate = False
+  msal_logger.setLevel(logging.CRITICAL + 1)
+
+
+_silence_msal_logger()
 
 
 def _describe_request_outcome(error: Exception) -> str:
@@ -45,6 +70,139 @@ def _describe_request_outcome(error: Exception) -> str:
       return formatted
   cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
   return redactor.truncate(cause)
+
+
+def _is_error_response(response: Any) -> bool:
+  """Returns True for an HTTP response with a 4xx or 5xx status code."""
+  status_code = getattr(response, "status_code", None)
+  return isinstance(status_code, int) and status_code >= 400
+
+
+def _is_throttled_response(response: Any) -> bool:
+  """Returns True for HTTP error responses that MSAL caches as throttled."""
+  status_code = getattr(response, "status_code", None)
+  if not isinstance(status_code, int):
+    return False
+  headers = getattr(response, "headers", None)
+  has_retry_after = isinstance(headers, Mapping) and any(
+      str(k).lower() == "retry-after" for k in headers
+  )
+  return status_code == 429 or status_code >= 500 or has_retry_after
+
+
+def _snapshot_error_response(response: Any) -> requests.Response:
+  """Copies status, headers and body without retaining the outgoing request."""
+  snapshot = requests.Response()
+  status_code = getattr(response, "status_code", None)
+  if isinstance(status_code, int):
+    snapshot.status_code = status_code
+  reason = getattr(response, "reason", None)
+  if isinstance(reason, str):
+    snapshot.reason = reason
+  raw_headers = getattr(response, "headers", None)
+  if isinstance(raw_headers, Mapping):
+    snapshot.headers.update(raw_headers)
+  text = getattr(response, "text", None)
+  if isinstance(text, str):
+    snapshot._content = text.encode("utf-8")  # pylint: disable=protected-access
+    snapshot.encoding = "utf-8"
+  else:
+    snapshot._content = b""  # pylint: disable=protected-access
+  url = getattr(response, "url", None)
+  if isinstance(url, str):
+    snapshot.url = url
+  return snapshot
+
+
+def _normalize_authority_tenant(tenant_id: Any) -> str:
+  """Returns a single-segment tenant identifier for the authority URL."""
+  candidate = tenant_id.strip() if isinstance(tenant_id, str) else ""
+  if (
+      not candidate
+      or not _TENANT_SEGMENT_RE.fullmatch(candidate)
+      or candidate.lower() in _DISALLOWED_TENANT_SEGMENTS
+  ):
+    raise ValueError("Tenant identifier must be a single path segment.")
+  return candidate
+
+
+def _validate_authority_endpoint(url: str, allowed_host: str) -> None:
+  """Checks that url targets allowed_host over HTTPS on the standard port."""
+  if not isinstance(url, str):
+    raise ValueError("Endpoint URL must be a string.")
+  parsed = urllib_parse.urlsplit(url)
+  hostname = (parsed.hostname or "").lower()
+  try:
+    port = parsed.port
+  except ValueError as error:
+    raise ValueError("Endpoint URL has an unsupported port.") from error
+  if (
+      parsed.scheme.lower() != "https"
+      or not allowed_host
+      or hostname != allowed_host
+      or parsed.username is not None
+      or parsed.password is not None
+      or port not in (None, 443)
+      or not parsed.path
+      or parsed.path == "/"
+  ):
+    raise ValueError(f"Endpoint URL is outside {allowed_host}.")
+
+
+class _SessionHttpClient:
+  """HTTP client that MSAL uses to reach Microsoft Entra ID.
+
+  Requests go through the token manager's session over HTTPS to the configured
+  authority host without following redirects, with a timeout on every call. The
+  last response received on the calling thread is kept until cleared.
+  """
+
+  def __init__(
+      self,
+      session_provider: Callable[[], requests.Session],
+      *,
+      allowed_host: str = _AUTHORITY_HOST,
+  ) -> None:
+    self._session_provider = session_provider
+    self._allowed_host = allowed_host.lower()
+    self._local = threading.local()
+
+  def post(self, url, params=None, data=None, headers=None, **kwargs):
+    return self._send("post", url, params, headers, data=data, **kwargs)
+
+  def get(self, url, params=None, headers=None, **kwargs):
+    return self._send("get", url, params, headers, **kwargs)
+
+  def _send(self, method: str, url: str, params, headers, **kwargs):
+    _validate_authority_endpoint(url, self._allowed_host)
+    if kwargs.get("verify") is False:
+      raise ValueError("Certificate verification must stay enabled.")
+    if kwargs.get("timeout") is None:
+      kwargs["timeout"] = _TOKEN_REQUEST_TIMEOUT_SECONDS
+    kwargs["allow_redirects"] = False
+    if params is not None:
+      kwargs["params"] = params
+    send = getattr(self._session_provider(), method)
+    response = send(url, headers=headers, **kwargs)
+    self._local.response = response
+    status_code = getattr(response, "status_code", None)
+    if isinstance(status_code, int) and 300 <= status_code < 400:
+      raise requests.exceptions.HTTPError(
+          f"Unexpected redirect status {status_code} from {self._allowed_host}.",
+          response=_snapshot_error_response(response),
+      )
+    return response
+
+  def close(self) -> None:
+    """Does nothing: the token manager owns the session and closes it."""
+
+  def forget_response(self) -> None:
+    """Drops the response kept for the calling thread."""
+    self._local.response = None
+
+  def last_response(self) -> Any:
+    """Returns the last response received on the calling thread, if any."""
+    return getattr(self._local, "response", None)
 
 
 class TokenManager:
@@ -61,6 +219,11 @@ class TokenManager:
   _client_secrets: dict[str, str]
   _refresh_lock: threading.Lock
   _renewal_attempts: dict[Hashable, int]
+  _msal_http_client: _SessionHttpClient
+  _msal_applications: dict[str, msal.ConfidentialClientApplication]
+  _msal_lock: threading.Lock
+  _closed: bool
+  _last_error_responses: dict[tuple[str, str], requests.Response]
 
   def __init__(
       self,
@@ -71,6 +234,7 @@ class TokenManager:
       retries: int,
       backoff: int,
   ) -> None:
+    _silence_msal_logger()
     self.tenant_id = tenant_id
     self.apps = list(zip(client_ids, client_secrets))
     self._client_secrets = dict(self.apps)
@@ -86,6 +250,12 @@ class TokenManager:
     self._refresh_lock = threading.Lock()
     self._renewal_attempts = {}
     self.session = self._create_retry_session()
+    # MSAL applications are created on first use, one per application ID.
+    self._msal_http_client = _SessionHttpClient(lambda: self.session)
+    self._msal_applications = {}
+    self._msal_lock = threading.Lock()
+    self._closed = False
+    self._last_error_responses = {}
 
   def log_msg(self, type: str, message: str, current_logger: Callable[[str], None] = None):
     if type == "info":
@@ -100,6 +270,11 @@ class TokenManager:
 
   def close(self) -> None:
     """Securely release session pool resources."""
+    with self._msal_lock:
+      self._closed = True
+      self._msal_applications.clear()
+      self._last_error_responses.clear()
+    self._msal_http_client.forget_response()
     self.session.close()
 
   def __enter__(self) -> "TokenManager":
@@ -118,6 +293,7 @@ class TokenManager:
   def _create_retry_session(self) -> requests.Session:
     """Creates an encapsulated requests session with resilient retry logic."""
     session = requests.Session()
+    session.adapters.pop("http://", None)
     retries = Retry(
         total=self.retries,
         backoff_factor=self.backoff,
@@ -134,6 +310,163 @@ class TokenManager:
 
     return session
 
+  def _client_credential(self, client_id: str) -> Any:
+    """Returns the credential MSAL presents for an application."""
+    return self._client_secrets[client_id]
+
+  def _authority_url(self) -> str:
+    """Returns the Microsoft Entra ID authority URL for the configured tenant."""
+    return AUTHORITY_URL_TEMPLATE.format(
+        _normalize_authority_tenant(self.tenant_id)
+    )
+
+  def _clear_error_responses_for_client_locked(self, client_id: str) -> None:
+    """Drops cached error responses for every scope of client_id; caller holds _msal_lock."""
+    stale_keys = [
+        key for key in self._last_error_responses if key[0] == client_id
+    ]
+    for key in stale_keys:
+      del self._last_error_responses[key]
+
+  def _msal_application(
+      self, client_id: str, credential: Any
+  ) -> msal.ConfidentialClientApplication:
+    """Returns the MSAL application for a client ID, creating it on first use.
+
+    Creating it reads the tenant's OpenID configuration from the authority.
+    """
+    with self._msal_lock:
+      application = self._msal_applications.get(client_id)
+    if application is not None:
+      return application
+    created = msal.ConfidentialClientApplication(
+        client_id,
+        client_credential=credential,
+        authority=self._authority_url(),
+        http_client=self._msal_http_client,
+        # The authority host comes from AUTHORITY_URL_TEMPLATE, so MSAL's host
+        # discovery and regional authority lookup are turned off.
+        instance_discovery=False,
+        azure_region=False,
+    )
+    _validate_authority_endpoint(
+        created.authority.token_endpoint, _AUTHORITY_HOST
+    )
+    with self._msal_lock:
+      application = self._msal_applications.get(client_id)
+      if application is None:
+        if not self._closed:
+          self._msal_applications[client_id] = created
+        application = created
+    return application
+
+  def _token_request_error(
+      self,
+      client_id: str,
+      scope: str,
+      description: str,
+      *,
+      allow_cached_throttle: bool,
+  ) -> requests.exceptions.HTTPError:
+    """Builds the error for a token request that did not issue a token.
+
+    When an HTTP error response answered the request (directly or from MSAL's
+    throttle cache for the same application and scope), a snapshot of that
+    response is attached so callers handle it like any other session response.
+    """
+    cache_key = (client_id, scope)
+    live_response = self._msal_http_client.last_response()
+    attached_response: requests.Response | None = None
+    if live_response is None:
+      if allow_cached_throttle:
+        # While Microsoft Entra ID asks an application and scope to wait, MSAL
+        # repeats the throttled answer without sending a request.
+        with self._msal_lock:
+          attached_response = self._last_error_responses.get(cache_key)
+    elif _is_error_response(live_response):
+      attached_response = _snapshot_error_response(live_response)
+      with self._msal_lock:
+        if _is_throttled_response(attached_response):
+          self._last_error_responses[cache_key] = attached_response
+        else:
+          self._last_error_responses.pop(cache_key, None)
+        if attached_response.status_code == 400:
+          # MSAL repeats an HTTP 400 answer to an identical request for a
+          # minute. A new MSAL application is used for the next request, so
+          # that request reaches Microsoft Entra ID and reflects a setting
+          # changed in the meantime.
+          self._msal_applications.pop(client_id, None)
+          self._clear_error_responses_for_client_locked(client_id)
+    return requests.exceptions.HTTPError(
+        description, response=attached_response
+    )
+
+  def _request_token(self, client_id: str, scope: str) -> dict[str, Any]:
+    """Requests a new access token for an application through MSAL.
+
+    The token slots of this manager are the only place tokens are kept, so
+    MSAL's token cache is emptied before and after each request and every call
+    asks Microsoft Entra ID for a token.
+
+    Args:
+      client_id: Application (client) ID to request the token for.
+      scope: Scope of the token, such as GRAPH_DEFAULT_SCOPE.
+
+    Returns:
+      The token response, with "access_token" and "expires_in".
+
+    Raises:
+      requests.exceptions.RequestException: No token was issued. When an HTTP
+        error answered the request, a snapshot of the response is attached to
+        the error.
+    """
+    credential = self._client_credential(client_id)
+    self._msal_http_client.forget_response()
+    application: msal.ConfidentialClientApplication | None = None
+    try:
+      try:
+        application = self._msal_application(client_id, credential)
+      except requests.exceptions.RequestException:
+        raise
+      except (
+          msal_exceptions.MsalError,
+          ValueError,
+          KeyError,
+          RuntimeError,
+      ) as error:
+        raise self._token_request_error(
+            client_id, scope, str(error), allow_cached_throttle=False
+        ) from error
+
+      application.remove_tokens_for_client()
+      try:
+        result = application.acquire_token_for_client(scopes=[scope])
+      except requests.exceptions.RequestException:
+        raise
+      except msal_exceptions.MsalError as error:
+        raise self._token_request_error(
+            client_id, scope, str(error), allow_cached_throttle=True
+        ) from error
+      except (ValueError, KeyError, RuntimeError) as error:
+        raise self._token_request_error(
+            client_id, scope, str(error), allow_cached_throttle=False
+        ) from error
+
+      if "access_token" not in result:
+        raise self._token_request_error(
+            client_id,
+            scope,
+            f"{result.get('error')}: {result.get('error_description')}",
+            allow_cached_throttle=True,
+        )
+      with self._msal_lock:
+        self._last_error_responses.pop((client_id, scope), None)
+      return result
+    finally:
+      self._msal_http_client.forget_response()
+      if application is not None:
+        application.remove_tokens_for_client()
+
   def authenticate_all(
       self,
       current_logger: Callable[[str], None] = None,
@@ -143,25 +476,11 @@ class TokenManager:
   ) -> list[ScopeValidationResult]:   # backward compatibility
     """Authenticates all configured applications and validates scopes."""
     self.log_msg("info", f"Signing in {len(self.apps)} app(s) to Microsoft Entra ID...", current_logger)
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
     validation_results: list[ScopeValidationResult] = []
 
-    for client_id, client_secret in self.apps:
-      data = {
-          "client_id": client_id,
-          "scope": "https://graph.microsoft.com/.default",
-          "client_secret": client_secret,
-          "grant_type": "client_credentials",
-      }
+    for client_id, _ in self.apps:
       try:
-        # Hardened with explicit timeout.
-        response = self.session.post(
-            url, headers=headers, data=data, timeout=30.0
-        )
-        response.raise_for_status()
-
-        token_response = response.json()
+        token_response = self._request_token(client_id, GRAPH_DEFAULT_SCOPE)
         token = token_response["access_token"]
         redactor.register_secret(token)
         expires_in = token_response.get("expires_in", 3599)
@@ -346,21 +665,8 @@ class TokenManager:
       self.log_msg("error", "Attempted refresh without internal stored secret.", current_logger)
       return False
 
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    data = {
-        "client_id": client_id,
-        "scope": "https://graph.microsoft.com/.default",
-        "client_secret": secret,
-        "grant_type": "client_credentials",
-    }
     try:
-      # Hardened with explicit timeout.
-      response = self.session.post(
-          url, headers=headers, data=data, timeout=30.0
-      )
-      response.raise_for_status()
-      token_response = response.json()
+      token_response = self._request_token(client_id, GRAPH_DEFAULT_SCOPE)
 
       new_token = token_response["access_token"]
       redactor.register_secret(new_token)

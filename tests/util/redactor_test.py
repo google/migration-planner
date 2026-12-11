@@ -21,6 +21,7 @@ from unittest import mock
 
 import requests
 
+from tests.util import entra_fakes
 from util import redactor
 from util.auth_manager import TokenManager
 
@@ -362,6 +363,7 @@ class RedactorTest(unittest.TestCase):
   def test_auth_manager_logs_network_error_cause_when_response_is_none(self):
     logged = []
     tm = TokenManager("tenant-1", ["client-1"], ["super-secret-val"], 1, 0, 1)
+    entra_fakes.answer_metadata_requests(tm)
     with mock.patch.object(
         tm.session,
         "post",

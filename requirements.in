@@ -25,6 +25,11 @@ customtkinter>=5.2.2,<6
 # OS credential store (Windows Credential Manager, macOS Keychain, Linux
 # Secret Service) for the Shallow Scan certificate passphrase.
 keyring>=25.7.0,<26
+# Microsoft Authentication Library: requests Microsoft Entra ID tokens for
+# Microsoft Graph (client secret) and SharePoint REST (certificate). Each
+# msal release names the cryptography releases it supports, so the locked
+# cryptography version follows the locked msal version.
+msal>=1.39.0,<2
 pandas>=3.0.0,<4
 Pillow>=13.0.0,<14
 psutil>=7.0.0,<8

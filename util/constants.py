@@ -21,6 +21,9 @@ GRAPH_BETA_URL: str = "https://graph.microsoft.com/beta"
 TOKEN_URL_TEMPLATE: str = (
     "https://login.microsoftonline.com/{0}/oauth2/v2.0/token"
 )
+# Authority (sign-in host and tenant) that access tokens are requested from.
+AUTHORITY_URL_TEMPLATE: str = "https://login.microsoftonline.com/{0}"
+GRAPH_DEFAULT_SCOPE: str = "https://graph.microsoft.com/.default"
 MAX_RETRIES: int = 10
 BACKOFF: int = 2
 SHOW_LOAD_MULTIPLIER = False
