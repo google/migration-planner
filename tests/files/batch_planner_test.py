@@ -352,7 +352,7 @@ class CalculateMigrationBatchesTest(unittest.TestCase):
 
     tool = self._make_tool(num_lanes=2)
     tool.factory.get_files_estimator.return_value = _RealEta()
-    qps = 4.8 * 0.8  # lowest license tier, OneDrive
+    qps = 4.7  # lowest license tier, OneDrive
     count_hours = lambda h: int(h * 3600 * qps)
     size_hours = lambda h: h * 3600 * FILES_GLOBAL_CORPUS_SIZE_LIMIT
     rows = [
