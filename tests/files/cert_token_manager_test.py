@@ -27,7 +27,11 @@ from core import cert_auth
 from tests.files.cert_auth_test import CertAuthTestBase
 from tests.files.cert_auth_test import CLIENT
 from tests.files.cert_auth_test import TENANT
+from tests.util import entra_fakes
+from util import constants
 from util.files_shallow.cert_token_manager import CertTokenManager
+
+SHAREPOINT_DOMAIN = "contoso.sharepoint.com"
 
 
 def _b64url_decode(value: str) -> bytes:
@@ -48,16 +52,43 @@ class CertTokenManagerKeyTest(CertAuthTestBase):
     self.addCleanup(manager.close)
     return manager
 
-  def test_assertion_is_signed_with_in_memory_key(self):
+  def test_token_request_is_signed_with_in_memory_key(self):
     self.use_keyring()
     generated = cert_auth.generate_certificate(TENANT, CLIENT)
     manager = self._manager()
+    entra_fakes.answer_metadata_requests(manager)
+    token_requests = []
+
+    def _post(url, headers=None, data=None, timeout=None, allow_redirects=None):
+      del headers
+      token_requests.append((url, dict(data), timeout, allow_redirects))
+      return entra_fakes.token_response("sharepoint-token-value")
+
+    manager.session.post = _post
 
     self.assertEqual(manager.load_all_certificates(), [str(generated.pem_path)])
     loaded = manager._app_certs[CLIENT]
     self.assertIsInstance(loaded.private_key, rsa.RSAPrivateKey)
+    token_data = manager._acquire_token_for_domain(CLIENT, SHAREPOINT_DOMAIN)
 
-    assertion = manager._create_client_assertion(CLIENT)
+    self.assertEqual(token_data["token"], "sharepoint-token-value")
+    self.assertEqual(token_data["domain"], SHAREPOINT_DOMAIN)
+    self.assertEqual(len(token_requests), 1)
+    url, data, timeout, allow_redirects = token_requests[0]
+    self.assertEqual(url, constants.TOKEN_URL_TEMPLATE.format(TENANT))
+    self.assertIsNotNone(timeout)
+    self.assertIs(allow_redirects, False)
+    self.assertEqual(data["client_id"], CLIENT)
+    self.assertEqual(data["grant_type"], "client_credentials")
+    self.assertEqual(data["scope"], f"https://{SHAREPOINT_DOMAIN}/.default")
+    self.assertEqual(
+        data["client_assertion_type"],
+        "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    )
+    self.assertNotIn("client_secret", data)
+    assertion = data["client_assertion"]
+    if isinstance(assertion, bytes):
+      assertion = assertion.decode("ascii")
     header_b64, payload_b64, signature_b64 = assertion.split(".")
     header = json.loads(_b64url_decode(header_b64))
     payload = json.loads(_b64url_decode(payload_b64))
@@ -78,6 +109,7 @@ class CertTokenManagerKeyTest(CertAuthTestBase):
 
     manager.close()
     self.assertEqual(manager._app_certs, {})
+    self.assertEqual(manager._msal_applications, {})
 
   def test_missing_certificate_requires_setup(self):
     self.use_keyring()

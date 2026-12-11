@@ -20,6 +20,7 @@ import pathlib
 import unittest
 from unittest import mock
 
+from tests.util import entra_fakes
 from util import auth_manager
 from util import connectors
 from util import scope_validator
@@ -128,13 +129,11 @@ class ScopeValidatorTest(unittest.TestCase):
         retries=1,
         backoff=1,
     )
-    fake_resp = mock.Mock()
-    fake_resp.raise_for_status.return_value = None
-    fake_resp.json.return_value = {
-        "access_token": _make_jwt(["Reports.Read.All", "Mail.Send"]),
-        "expires_in": 3600,
-    }
+    fake_resp = entra_fakes.token_response(
+        _make_jwt(["Reports.Read.All", "Mail.Send"])
+    )
     manager.session.post = mock.Mock(return_value=fake_resp)
+    entra_fakes.answer_metadata_requests(manager)
 
     logs = []
     with self.assertRaises(ValueError):

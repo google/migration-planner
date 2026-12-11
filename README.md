@@ -13,7 +13,7 @@
   - **Automated Deep Scan Recommendations**: Sites containing an entity (Site, Subsite, or Document Library) exceeding **500k items** (Large Resources) are included in batch planning and ETA calculations like any other site, and are additionally exported to `suggested_batches/DeepScanRecommended.csv` for targeted Deep Scans. A warning reminds you that entities with >500k items must be split into smaller entities before migration.
   - **Failed Document Library Tracking**: Surfaces a **Failed Document Library Count** card on the results dashboard and a `Failed DL Count` column in exported CSV reports if any Document Library fails to scan.
   - **Site Report CSV Upload for Instant ETA Recalculation**: Upload a previously generated `site_report_<timestamp>.csv` (from either Shallow Scan or Deep Scan, covering both OneDrive and SharePoint sites) via **Upload CSV** to recalculate migration batches and ETAs without re-scanning. If app credentials are provided, the tenant's license count is fetched so ETAs use the correct license tier; otherwise the lowest tier is assumed and a warning is shown.
-  - **Note**: Dependencies (including `cryptography` and `keyring`) are hash-pinned in `requirements.lock`. After updating, reinstall inside a fresh virtual environment with `pip install --require-hashes -r requirements.lock`; the startup dependency check stops the tool until the installed packages match the lockfile.
+  - **Note**: Dependencies (including `cryptography`, `keyring` and `msal`) are hash-pinned in `requirements.lock`. After updating, reinstall inside a fresh virtual environment with `pip install --require-hashes -r requirements.lock`; the startup dependency check stops the tool until the installed packages match the lockfile.
 
 ## DISCLAIMER
 

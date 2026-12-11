@@ -14,23 +14,18 @@
 
 """Certificate-based OAuth2 token manager for SharePoint REST APIs."""
 
-import base64
-import json
 import logging
 import queue
 import threading
 import time
 from typing import Any, Callable, Dict, Hashable, List, Optional
-import uuid
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
 import requests
 
 from core import cert_auth
 from util import redactor
 from util.auth_manager import TokenManager
-from util.constants import THROTTLING_STATUS_CODES, TOKEN_URL_TEMPLATE
+from util.constants import THROTTLING_STATUS_CODES
 from util.scope_validator import validate_sharepoint_token_roles
 
 logger = logging.getLogger(__name__)
@@ -63,7 +58,11 @@ class CertTokenManager(TokenManager):
     self._app_certs: Dict[str, cert_auth.LoadedCertificate] = {}
 
   def close(self) -> None:
-    """Releases pooled connections and drops in-memory key references."""
+    """Releases pooled connections and drops in-memory key references.
+
+    The MSAL applications, which hold the key objects they sign with, are
+    dropped by the base class.
+    """
     self._app_certs.clear()
     super().close()
 
@@ -118,54 +117,17 @@ class CertTokenManager(TokenManager):
     """Alias of load_all_certificates() kept for existing callers."""
     return self.load_all_certificates(current_logger)
 
-  def _create_client_assertion(self, client_id: str) -> str:
-    """Creates an RS256 signed JWT assertion for Microsoft Entra ID."""
+  def _client_credential(self, client_id: str) -> Dict[str, Any]:
+    """Returns the certificate credential MSAL signs token requests with.
+
+    MSAL receives the private key object held in memory and the SHA-1
+    thumbprint that Microsoft Entra ID lists for the uploaded certificate.
+    """
     loaded = self._load_certificate(client_id)
-
-    token_url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
-    now = int(time.time())
-    thumbprint_bytes = bytes.fromhex(loaded.info.sha1_thumbprint)
-    x5t = (
-        base64.urlsafe_b64encode(thumbprint_bytes)
-        .rstrip(b"=")
-        .decode("ascii")
-    )
-
-    header = {
-        "alg": "RS256",
-        "typ": "JWT",
-        "x5t": x5t,
+    return {
+        "private_key": loaded.private_key,
+        "thumbprint": loaded.info.sha1_thumbprint,
     }
-    payload = {
-        "aud": token_url,
-        "iss": client_id,
-        "sub": client_id,
-        "jti": str(uuid.uuid4()),
-        "nbf": now - 60,
-        "exp": now + 600,
-    }
-
-    header_b64 = (
-        base64.urlsafe_b64encode(
-            json.dumps(header, separators=(",", ":")).encode("utf-8")
-        )
-        .rstrip(b"=")
-    )
-    payload_b64 = (
-        base64.urlsafe_b64encode(
-            json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        )
-        .rstrip(b"=")
-    )
-    signing_input = header_b64 + b"." + payload_b64
-
-    signature = loaded.private_key.sign(
-        signing_input,
-        padding.PKCS1v15(),
-        hashes.SHA256(),
-    )
-    signature_b64 = base64.urlsafe_b64encode(signature).rstrip(b"=")
-    return (signing_input + b"." + signature_b64).decode("ascii")
 
   def _acquire_token_for_domain(
       self,
@@ -174,26 +136,10 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
   ) -> Dict[str, Any]:
     """Acquires an OAuth2 access token for a specific SharePoint domain."""
-    url = TOKEN_URL_TEMPLATE.format(self.tenant_id)
-    assertion = self._create_client_assertion(client_id)
     scope = f"https://{sharepoint_domain}/.default"
-    data = {
-        "client_id": client_id,
-        "client_assertion_type": (
-            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
-        ),
-        "client_assertion": assertion,
-        "scope": scope,
-        "grant_type": "client_credentials",
-    }
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
     try:
-      response = self.session.post(
-          url, headers=headers, data=data, timeout=30.0
-      )
-      response.raise_for_status()
-      token_resp = response.json()
+      token_resp = self._request_token(client_id, scope)
       access_token = token_resp["access_token"]
       redactor.register_secret(access_token)
       redactor.register_context(sites=[f"https://{sharepoint_domain}"])

@@ -25,6 +25,7 @@ from unittest import mock
 
 import requests
 
+from tests.util import entra_fakes
 from util import auth_manager
 from util import batch_client
 from util import connectors
@@ -89,16 +90,10 @@ class _FakeTokenEndpoint:
       with self._lock:
         self.in_flight -= 1
 
-  def post(self, url, headers=None, data=None, timeout=None):
+  def post(self, url, headers=None, data=None, timeout=None, **kwargs):
     """Mirrors requests.Session.post for the token request."""
-    del url, headers, data, timeout
-    response = mock.Mock()
-    response.raise_for_status.return_value = None
-    response.json.return_value = {
-        "access_token": self.issue_token(),
-        "expires_in": 3600,
-    }
-    return response
+    del url, headers, data, timeout, kwargs
+    return entra_fakes.token_response(self.issue_token())
 
 
 class _FakeGraphSession:
@@ -271,6 +266,7 @@ class _CoordinatedRefreshTestCase(unittest.TestCase):
     )
     self.addCleanup(self.manager.close)
     self.manager.session.post = self.endpoint.post
+    entra_fakes.answer_metadata_requests(self.manager)
     self.token_data = {
         "token": INITIAL_TOKEN,
         "expires_at": time.time() + 3600,
@@ -476,6 +472,7 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     )
     self.addCleanup(manager.close)
     manager.session.post = self.endpoint.post
+    entra_fakes.answer_metadata_requests(manager)
     manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
         self.endpoint, 2
     )
