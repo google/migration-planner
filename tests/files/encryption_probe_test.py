@@ -447,7 +447,16 @@ class EncryptedScanConsentUiTest(unittest.TestCase):
     tool.parallel_batches = _DummyVar(5)
 
     tool._validate_csv = mock.MagicMock()
-    tool._get_scan_configuration = mock.MagicMock(return_value=mock.MagicMock())
+    # start_scan() checks that credentials are present and well-formed before
+    # it shows the consent dialogs, so the configuration carries placeholder
+    # values in the expected format.
+    tool._get_scan_configuration = mock.MagicMock(
+        return_value=mock.MagicMock(
+            tenant_id="11111111-2222-3333-4444-555555555555",
+            client_ids=["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"],
+            client_secrets=["placeholder-value"],
+        )
+    )
     tool._try_get_metrics_from_csv_report = mock.MagicMock(
         return_value={"siteMetrics": {}} if is_report_upload else None
     )
