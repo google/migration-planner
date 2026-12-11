@@ -1,8 +1,12 @@
 """Offline unit tests for bounded RMS/MIP encryption probing and consent UI."""
 
+from concurrent.futures import Future, ThreadPoolExecutor
+import functools
 import threading
 import unittest
 from unittest import mock
+
+import requests
 
 from estimators.file_estimator import (
     FileEstimator,
@@ -14,6 +18,11 @@ from ui import utils as ui_utils
 from util import file_encryption_detector
 from util.scope_validator import ScopeRequirement
 from util.thread_safe_ds import AtomicInt, ThreadSafeMap
+
+# Placeholder for the pre-authenticated download token SharePoint appends to
+# redirected content URLs; tests check that it stays out of log output.
+_SAMPLE_TEMPAUTH = "v1.eyJzaXRlaWQiOiIxMjMifQ.c2FtcGxlLXNpZ25hdHVyZQ"
+_SKIPPED_PREFIX = "[WARNING] Encryption check skipped (drive_id=drive-1, item_id=item-1, "
 
 
 class _DummyVar:
@@ -304,6 +313,113 @@ class CheckFileEncryptionStreamingTest(unittest.TestCase):
       mock_detect.assert_not_called()
       self.assertTrue(resp.closed)
       token_manager.return_token_slot.assert_called_once_with(token_data)
+
+  def test_request_exception_logs_class_name_without_url(self):
+    download_url = (
+        "https://contoso.sharepoint.com/_layouts/15/download.aspx"
+        f"?UniqueId=1&tempauth={_SAMPLE_TEMPAUTH}"
+    )
+    session = mock.MagicMock()
+    session.get.side_effect = requests.exceptions.ConnectionError(
+        f"Max retries exceeded with url: {download_url}"
+    )
+    logs = []
+    estimator, token_manager, token_data = self._make_estimator(session, logs=logs)
+
+    self._invoke_probe(estimator)
+
+    self.assertEqual(logs, [_SKIPPED_PREFIX + "reason=ConnectionError)"])
+    self.assertNotIn(_SAMPLE_TEMPAUTH, logs[0])
+    self.assertNotIn("sharepoint.com", logs[0])
+    token_manager.return_token_slot.assert_called_once_with(token_data)
+
+  def test_stream_interruption_is_logged_and_closes_response(self):
+    def interrupt_stream(_chunk_idx):
+      raise requests.exceptions.ChunkedEncodingError(
+          f"Stream ended early while reading tempauth={_SAMPLE_TEMPAUTH}"
+      )
+
+    resp = _FakeStreamingResponse(
+        status_code=206,
+        chunks=[b"X" * 100],
+        on_chunk_yielded=interrupt_stream,
+    )
+    session = mock.MagicMock()
+    session.get.return_value = resp
+    logs = []
+    estimator, token_manager, token_data = self._make_estimator(session, logs=logs)
+
+    self._invoke_probe(estimator)
+
+    self.assertEqual(logs, [_SKIPPED_PREFIX + "reason=ChunkedEncodingError)"])
+    self.assertTrue(resp.closed)
+    token_manager.return_token_slot.assert_called_once_with(token_data)
+
+  def test_other_http_status_logs_status_code_only(self):
+    resp = _FakeStreamingResponse(status_code=429, chunks=[b"response-body-text"])
+    session = mock.MagicMock()
+    session.get.return_value = resp
+    logs = []
+    estimator, _, _ = self._make_estimator(session, logs=logs)
+
+    self._invoke_probe(estimator)
+
+    self.assertEqual(logs, [_SKIPPED_PREFIX + "reason=HTTP 429)"])
+    # Only 200/206 responses have their body read.
+    self.assertEqual(resp.chunks_yielded, 0)
+    self.assertTrue(resp.closed)
+
+  def test_range_beyond_file_end_is_not_logged(self):
+    resp = _FakeStreamingResponse(status_code=416, chunks=[])
+    session = mock.MagicMock()
+    session.get.return_value = resp
+    logs = []
+    estimator, _, _ = self._make_estimator(session, logs=logs)
+
+    self._invoke_probe(estimator, file_size=0)
+
+    self.assertEqual(logs, [])
+    self.assertTrue(resp.closed)
+
+  def test_task_callback_logs_other_exception_classes(self):
+    resp = _FakeStreamingResponse(
+        status_code=206, chunks=[file_encryption_detector.ZIP_MAGIC]
+    )
+    session = mock.MagicMock()
+    session.get.return_value = resp
+    logs = []
+    estimator, token_manager, token_data = self._make_estimator(session, logs=logs)
+    # The next processed file reaches the every-10th progress update.
+    estimator.processed_encryption_count = AtomicInt(9)
+    estimator.progress_update_callback = mock.Mock(side_effect=KeyError("count"))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+      future = executor.submit(
+          estimator._check_file_encryption,
+          "drive-1", "item-1", 4096, [], ThreadSafeMap(), AtomicInt(0), 1,
+      )
+      future.add_done_callback(
+          functools.partial(
+              estimator._log_encryption_task_exception, "drive-1", "item-1"
+          )
+      )
+
+    self.assertIsInstance(future.exception(), KeyError)
+    self.assertEqual(logs, [_SKIPPED_PREFIX + "reason=KeyError)"])
+    token_manager.return_token_slot.assert_called_once_with(token_data)
+
+  def test_task_callback_is_quiet_for_completed_and_cancelled_tasks(self):
+    logs = []
+    estimator, _, _ = self._make_estimator(mock.MagicMock(), logs=logs)
+    completed = Future()
+    completed.set_result(None)
+    cancelled = Future()
+    cancelled.cancel()
+
+    estimator._log_encryption_task_exception("drive-1", "item-1", completed)
+    estimator._log_encryption_task_exception("drive-1", "item-1", cancelled)
+
+    self.assertEqual(logs, [])
 
 
 class EncryptedScanConsentUiTest(unittest.TestCase):

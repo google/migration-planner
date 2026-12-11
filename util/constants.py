@@ -14,7 +14,10 @@
 
 """Constants for Migration Planner."""
 
+# Microsoft cloud endpoints. Modules import these from here so endpoint
+# allowlisting and sovereign-cloud routing are configured in one place.
 GRAPH_BASE_URL: str = "https://graph.microsoft.com/v1.0"
+GRAPH_BETA_URL: str = "https://graph.microsoft.com/beta"
 TOKEN_URL_TEMPLATE: str = (
     "https://login.microsoftonline.com/{0}/oauth2/v2.0/token"
 )

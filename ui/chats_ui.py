@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from tkinter import filedialog, messagebox
+from tkinter import TclError, filedialog, messagebox
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.parse
 import webbrowser
@@ -803,7 +803,8 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       # Save the current scroll position before clearing the UI
       try:
         current_scroll = self.view_results._parent_canvas.yview()[0]
-      except:
+      except (AttributeError, TclError):
+        # The scroll canvas is unavailable while the view is rebuilt; start at the top.
         current_scroll = 0.0
 
       # Clear previous paginated content
@@ -1095,7 +1096,8 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       self.view_results.update_idletasks()
       try:
         self.view_results._parent_canvas.yview_moveto(current_scroll)
-      except:
+      except (AttributeError, TclError):
+        # Restoring the scroll position is cosmetic; the page is already rendered.
         pass
     except Exception as e:
       run_logger.log_exception("Error in render_paginated_view", (type(e), e, e.__traceback__))
@@ -1530,8 +1532,9 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     try:
       while not self.log_queue.empty():
         self.update_progress(self.log_queue.get_nowait())
-    except:
-      pass
+    except Exception as exc:
+      # UI dispatch boundary: record the skipped update and keep the pump running.
+      self.log_msg(f"[WARNING] Progress update skipped (reason={type(exc).__name__})")
     finally:
       self.after(100, self.process_log_queue)
 

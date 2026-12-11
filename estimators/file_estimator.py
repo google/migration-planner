@@ -1,10 +1,13 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta
+import functools
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
+
+import requests
 
 from estimators.estimator import Estimator
 from util.connectors import UrlInvoker
@@ -1401,6 +1404,31 @@ class FileEstimator(Estimator):
                 f"response stream was truncated at {MAX_PROBE_BYTES} bytes."
             )
 
+    def _log_encryption_check_skipped(self, drive_id: str, item_id: str, reason: str) -> None:
+        """Logs a structured warning when a file's encryption check is skipped.
+
+        The message carries only opaque Graph IDs and a short reason (an HTTP
+        status or an exception class name), so tokens, URLs and response bodies
+        stay out of the logs.
+        """
+        if self.logger:
+            self.logger(
+                "[WARNING] Encryption check skipped "
+                f"(drive_id={drive_id}, item_id={item_id}, reason={reason})"
+            )
+
+    def _log_encryption_task_exception(self, drive_id: str, item_id: str, future: Future) -> None:
+        """Done-callback that logs an exception raised by an encryption check task.
+
+        Encryption checks are submitted without keeping their futures, so this
+        keeps exceptions outside the handled request exceptions visible.
+        """
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            self._log_encryption_check_skipped(drive_id, item_id, type(exc).__name__)
+
     def _check_file_encryption(
         self,
         drive_id: str,
@@ -1464,9 +1492,11 @@ class FileEstimator(Estimator):
                                 self.drive_id_to_encrypted_file_size[drive_id] = self.drive_id_to_encrypted_file_size.get(drive_id, 0) + file_size
                             
                             drive_discovery_progress_metrics.increment("encryptedFileCount")
-                    else:
-                        # Log error if needed
-                        pass
+                    elif r.status_code != 416:
+                        # 416 means the requested byte range starts beyond the end
+                        # of the file (for example, an empty file), so there is
+                        # nothing to inspect.
+                        self._log_encryption_check_skipped(drive_id, item_id, f"HTTP {r.status_code}")
             finally:
                 self.url_invoker.token_manager.return_token_slot(token_data)
 
@@ -1479,9 +1509,11 @@ class FileEstimator(Estimator):
                     **drive_discovery_progress_metrics.get_all()
                 )
 
-        except Exception as e:
-            # Log exception
-            pass
+        except requests.RequestException as exc:
+            # Only the exception class is logged: Graph redirects content
+            # downloads to pre-authenticated URLs, and exception text can
+            # include them.
+            self._log_encryption_check_skipped(drive_id, item_id, type(exc).__name__)
 
     def _fetch_file_versions_size(
         self,
@@ -1720,7 +1752,10 @@ class FileEstimator(Estimator):
                             self.versions_executor.submit(self._fetch_file_versions_size, drive_id, res_id, failures, drive_discovery_progress_metrics, completed_drives, total_drives)
 
                         if self.config.scan_encrypted_files and self.encryption_executor:
-                            self.encryption_executor.submit(self._check_file_encryption, drive_id, res_id, file_size, failures, drive_discovery_progress_metrics, completed_drives, total_drives)
+                            encryption_future = self.encryption_executor.submit(self._check_file_encryption, drive_id, res_id, file_size, failures, drive_discovery_progress_metrics, completed_drives, total_drives)
+                            encryption_future.add_done_callback(
+                                functools.partial(self._log_encryption_task_exception, drive_id, res_id)
+                            )
 
                     elif "remoteItem" in curr_response:
                         drive_discovery_progress_metrics.increment("shortcutCount")
