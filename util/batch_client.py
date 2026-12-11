@@ -25,6 +25,7 @@ import typing
 
 import aiohttp
 import requests
+from util import redactor
 from util.auth_manager import TokenManager
 from util.rate_limiter import HybridLimiter
 from util.state_registry import MetricsRegistry
@@ -214,8 +215,11 @@ class GraphBatchClient:
       except Exception as error:
         # Catch specific connection errors without swallowing.
         last_exception = error
+        err_summary = redactor.truncate(
+            redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+        )
         self._log(
-            f"Network exception trapped during outer batch ({current_try}/{max_retries}): {error}"
+            f"Network exception trapped during outer batch ({current_try}/{max_retries}): {err_summary}"
         )
         if current_try < max_retries:
           if stop_event and stop_event.is_set():
@@ -291,14 +295,23 @@ class GraphBatchClient:
           self._log(f"Server Error {response.status_code} captured on {url}. Retrying...")
           time.sleep(backoff * retries)
         elif response.status_code in [403, 404]:
-          self._log(f"WARNING: API call to {url} failed with status {response.status_code}: {response.text[:200]}")
+          self._log(
+              f"WARNING: API call to {url} failed with status"
+              f" {response.status_code}: {redactor.format_http_error(response)}"
+          )
           return response
         else:
-          self._log(f"WARNING: API call to {url} returned unexpected status {response.status_code}: {response.text[:200]}")
+          self._log(
+              f"WARNING: API call to {url} returned unexpected status"
+              f" {response.status_code}: {redactor.format_http_error(response)}"
+          )
           time.sleep(backoff * retries)
       except Exception as error:
         last_exception = error
-        self._log(f"GET operation exception encountered on {url}: {error}")
+        err_summary = redactor.truncate(
+            redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+        )
+        self._log(f"GET operation exception encountered on {url}: {err_summary}")
         time.sleep(backoff * retries)
 
     if last_exception:
@@ -378,7 +391,10 @@ class GraphBatchClient:
             await asyncio.sleep(backoff * retries)
         except Exception as error:
           last_exception = error
-          self._log(f"Async exception trapped on {url}: {error}")
+          err_summary = redactor.truncate(
+              redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+          )
+          self._log(f"Async exception trapped on {url}: {err_summary}")
           await asyncio.sleep(backoff * retries)
 
     if last_exception:

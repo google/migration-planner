@@ -315,9 +315,12 @@ class UrlInvoker():
                     )
                     break
             except Exception as e:
+                err_summary = redactor.truncate(
+                    redactor.sanitize_secrets(f"{type(e).__name__}: {e}")
+                )
                 logger(
                     "Network Exception in batch (Attempt"
-                    f" {current_try}/{max_retries}): {e}"
+                    f" {current_try}/{max_retries}): {err_summary}"
                 )
                 if current_try < max_retries:
                     if stop_event and stop_event.is_set():
