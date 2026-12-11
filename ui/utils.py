@@ -522,8 +522,11 @@ def build_large_resource_limit_input(self, ctk, min_val=2, max_val=10, increment
   ).pack(anchor="w", padx=20, pady=(0, 15))
 
 
-def render_unverified_input_banner(parent, ctk_mod) -> None:
+def render_unverified_input_banner(
+    parent, ctk_mod, watermark_text: str | None = None
+) -> None:
   """Renders a watermark banner when results rely on pre-filled CSV counts."""
+  text = watermark_text or provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK
   banner = ctk_mod.CTkFrame(
       parent,
       fg_color="#FEF7E0",
@@ -534,7 +537,7 @@ def render_unverified_input_banner(parent, ctk_mod) -> None:
   banner.pack(fill="x", padx=10, pady=(0, 10))
   ctk_mod.CTkLabel(
       banner,
-      text=f"⚠️ {provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK}",
+      text=f"⚠️ {text}",
       font=FONT_BODY_BOLD,
       text_color=COLOR_TEXT_MAIN,
       justify="left",
@@ -650,6 +653,7 @@ class LogControlsMixin:
       execution_mode = self.__dict__.get("_last_execution_mode", "unknown")
       source = self.__dict__.get("_last_source", "unknown")
       scan_mode = self.__dict__.get("_last_scan_mode", provenance.SCAN_MODE_LIVE)
+      watermark = self.__dict__.get("_last_watermark")
 
       def _write_bundle_to_disk():
         try:
@@ -661,6 +665,7 @@ class LogControlsMixin:
               execution_mode=execution_mode,
               source=source,
               scan_mode=scan_mode,
+              watermark=watermark,
           )
         except Exception as e:
           self.log_msg(f"Failed to export support bundle to {f}: {e}")
