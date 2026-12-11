@@ -113,5 +113,48 @@ class SelectorLaunchTest(unittest.TestCase):
       )
 
 
+class WorkloadStartupOrderTest(unittest.TestCase):
+  """The lockfile check runs before a workload imports third-party packages."""
+
+  _THIRD_PARTY = (
+      "aiohttp",
+      "certifi",
+      "customtkinter",
+      "pandas",
+      "requests",
+      "truststore",
+      "urllib3",
+  )
+
+  def test_blocked_startup_imports_no_third_party_packages(self):
+    repo_root = Path(migration_planner.__file__).resolve().parent
+    for module_name in migration_planner._WORKLOAD_MODULES.values():
+      with self.subTest(module=module_name):
+        # Stands in for a failed check: run_startup_check() exits with 2.
+        probe = (
+            "import importlib, sys\n"
+            "from util import dependency_guard\n"
+            "def blocked():\n"
+            "  raise SystemExit(2)\n"
+            "dependency_guard.run_startup_check = blocked\n"
+            f"module = importlib.import_module({module_name!r})\n"
+            "try:\n"
+            "  module.main()\n"
+            "except SystemExit as exc:\n"
+            "  print('exit', exc.code)\n"
+            f"loaded = [n for n in {self._THIRD_PARTY!r} if n in sys.modules]\n"
+            "loaded += [n for n in sys.modules if n == 'ui' or n.startswith('ui.')]\n"
+            "print('loaded', sorted(loaded))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(proc.stdout.splitlines(), ["exit 2", "loaded []"])
+
+
 if __name__ == "__main__":
   unittest.main()
