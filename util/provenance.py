@@ -30,6 +30,7 @@ from __future__ import annotations
 from datetime import datetime
 from datetime import timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,10 @@ SCAN_MODE_PREFILLED_CSV_BYPASS = "PREFILLED_CSV_BYPASS"
 UNVERIFIED_MANUAL_INPUT_WATERMARK = (
     "Unverified manual input — counts were loaded from a pre-filled CSV "
     "rather than a live Microsoft Graph scan."
+)
+UPLOADED_REPORT_WATERMARK = (
+    "Unverified input — counts loaded from an uploaded report "
+    "(not re-scanned against Microsoft Graph)."
 )
 PROVENANCE_NOTICE = (
     "Informational support signal only — not cryptographic proof of integrity "
@@ -340,6 +345,7 @@ def build_provenance_manifest(
     execution_mode: str,
     source: str,
     scan_mode: str = SCAN_MODE_LIVE,
+    watermark: str | None = None,
     outputs: list[dict[str, Any]] | None = None,
     dependency_check: dependency_guard.DependencyCheckResult | None = None,
     repo_root: Path | None = None,
@@ -380,7 +386,7 @@ def build_provenance_manifest(
       "outputs": list(outputs) if outputs is not None else [],
   }
   if resolved_scan_mode == SCAN_MODE_PREFILLED_CSV_BYPASS:
-    manifest["watermark"] = UNVERIFIED_MANUAL_INPUT_WATERMARK
+    manifest["watermark"] = watermark or UNVERIFIED_MANUAL_INPUT_WATERMARK
   return manifest
 
 
@@ -391,6 +397,7 @@ def write_provenance_manifest(
     execution_mode: str,
     source: str,
     scan_mode: str = SCAN_MODE_LIVE,
+    watermark: str | None = None,
     dependency_check: dependency_guard.DependencyCheckResult | None = None,
     repo_root: Path | None = None,
     build_info_module: Any = _build_info,
@@ -410,6 +417,7 @@ def write_provenance_manifest(
       execution_mode=execution_mode,
       source=source,
       scan_mode=scan_mode,
+      watermark=watermark,
       outputs=hash_output_directory(root),
       dependency_check=dependency_check,
       repo_root=repo_root,
@@ -455,6 +463,7 @@ def export_support_bundle(
     execution_mode: str = "unknown",
     source: str = "unknown",
     scan_mode: str = SCAN_MODE_LIVE,
+    watermark: str | None = None,
     dependency_check: dependency_guard.DependencyCheckResult | None = None,
     repo_root: Path | None = None,
     build_info_module: Any = _build_info,
@@ -462,10 +471,11 @@ def export_support_bundle(
 ) -> Path:
   """Packages sanitized run logs and manifest.json into support_bundle_<ts>.zip.
 
-  Written atomically with owner-only permissions. Uses an existing run's
-  manifest.json when available (preserving output file SHA-256 digests and
-  scan_mode), or generates a fresh metadata snapshot when exported mid-scan
-  or after a failure.
+  Written atomically with owner-only permissions. Streams sanitized log lines
+  directly into the archive so no plain-text temp log file is written next to
+  the destination. Uses an existing run's manifest.json when available
+  (preserving output file SHA-256 digests and scan_mode), or generates a fresh
+  metadata snapshot when exported mid-scan or after a failure.
   """
   raw_target = Path(dest_zip_path)
   if raw_target.is_symlink():
@@ -492,6 +502,7 @@ def export_support_bundle(
         execution_mode=execution_mode,
         source=source,
         scan_mode=scan_mode,
+        watermark=watermark,
         outputs=[],
         dependency_check=dependency_check,
         repo_root=repo_root,
@@ -500,19 +511,8 @@ def export_support_bundle(
     )
     manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
-  tmp_log: Path | None = None
   tmp_zip: Path | None = None
   try:
-    with tempfile.NamedTemporaryFile(
-        mode="wb",
-        dir=parent_dir,
-        prefix=".bundle_log_",
-        suffix=".tmp",
-        delete=False,
-    ) as log_fh:
-      tmp_log = Path(log_fh.name)
-    run_logger.export_to(str(tmp_log), redact_pii=redact_pii)
-
     with tempfile.NamedTemporaryFile(
         mode="wb",
         dir=parent_dir,
@@ -525,18 +525,21 @@ def export_support_bundle(
     with zipfile.ZipFile(
         tmp_zip, mode="w", compression=zipfile.ZIP_DEFLATED
     ) as zf:
-      zf.write(tmp_log, arcname=SUPPORT_BUNDLE_LOG_NAME)
+      with zf.open(SUPPORT_BUNDLE_LOG_NAME, mode="w") as raw_log:
+        with io.TextIOWrapper(
+            raw_log, encoding="utf-8", newline=""
+        ) as text_log:
+          run_logger.export_to_stream(text_log, redact_pii=redact_pii)
       zf.writestr(MANIFEST_FILENAME, manifest_bytes)
 
     os.replace(tmp_zip, target_zip)
     tmp_zip = None
     local_storage.restrict_file_permissions(str(target_zip))
   finally:
-    for leftover in (tmp_log, tmp_zip):
-      if leftover is not None:
-        try:
-          leftover.unlink(missing_ok=True)
-        except OSError:
-          pass
+    if tmp_zip is not None:
+      try:
+        tmp_zip.unlink(missing_ok=True)
+      except OSError:
+        pass
 
   return target_zip

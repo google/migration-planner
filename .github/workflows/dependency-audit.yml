@@ -12,7 +12,7 @@ name: Dependency integrity & vulnerability audit
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, test/refactoring-changes-consolidation]
     paths:
       - 'requirements.in'
       - 'requirements.lock'

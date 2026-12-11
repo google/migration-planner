@@ -62,6 +62,22 @@ class CsvFormattingTest(unittest.TestCase):
       with self.subTest(sample=sample):
         self.assertEqual(csv_utils.sanitize_csv_cell(sample), sample)
 
+  def test_addresses_with_apostrophe_or_guest_marker_round_trip(self):
+    samples = [
+        "-o'neil@contoso.com",
+        "+o'neil@contoso.com",
+        "-jane_example.com#EXT#@contoso.onmicrosoft.com",
+        "+jane_example.com#EXT#@contoso.onmicrosoft.com",
+    ]
+    for sample in samples:
+      with self.subTest(sample=sample):
+        self.assertEqual(csv_utils.sanitize_csv_cell(sample), sample)
+    buffer = io.StringIO()
+    csv_utils.safe_to_csv(pd.DataFrame({"Entity": samples}), buffer, index=False)
+    buffer.seek(0)
+    reloaded = pd.read_csv(buffer, keep_default_na=False)
+    self.assertEqual(reloaded["Entity"].tolist(), samples)
+
   def test_prefixes_address_like_cells_with_formula_syntax(self):
     samples = [
         "=ops@example.com",
@@ -69,6 +85,9 @@ class CsvFormattingTest(unittest.TestCase):
         "-SUM(1)@example.com",
         "+cmd|' /C calc'!A0@example.com",
         "-a b@example.com",
+        "-o'neil!A1@example.com",
+        "+#REF!@example.com",
+        "-'Sheet 1'!A1@example.com",
         "-ops@example.com\n=CMD()",
     ]
     for sample in samples:

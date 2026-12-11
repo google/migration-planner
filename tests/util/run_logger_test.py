@@ -386,6 +386,7 @@ class RunLoggerTest(unittest.TestCase):
               execution_mode="unknown",
               source="unknown",
               scan_mode=provenance.SCAN_MODE_LIVE,
+              watermark=None,
           )
 
         with (

@@ -388,6 +388,25 @@ class ProvenanceTest(unittest.TestCase):
       )
       self.assertIn("unverified manual input", data["watermark"].lower())
 
+      # Custom uploaded-report wording for Files site-report recalculation.
+      files_manifest = provenance.write_provenance_manifest(
+          out_dir,
+          workload="files",
+          execution_mode="csv_recalculate",
+          source="csv",
+          scan_mode=provenance.SCAN_MODE_PREFILLED_CSV_BYPASS,
+          watermark=provenance.UPLOADED_REPORT_WATERMARK,
+          dependency_check=self._ok_dep_result(),
+      )
+      files_data = json.loads(files_manifest.read_text(encoding="utf-8"))
+      self.assertEqual(
+          files_data["scan_mode"], provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+      )
+      self.assertEqual(
+          files_data["watermark"], provenance.UPLOADED_REPORT_WATERMARK
+      )
+      self.assertIn("uploaded report", files_data["watermark"].lower())
+
   def test_export_support_bundle_packages_redacted_logs_and_existing_manifest(self):
     redactor.clear_registered()
     run_logger.end_run()
@@ -415,12 +434,28 @@ class ProvenanceTest(unittest.TestCase):
           run_logger.log(
               "Token top-secret-client-val for alice@contoso.onmicrosoft.com"
           )
-          result_path = provenance.export_support_bundle(
-              bundle_path,
-              manifest_path=manifest_path,
-              redact_pii=True,
-          )
+          # Ensure no plain-text temp log file is written next to the zip.
+          orig_export_stream = run_logger.export_to_stream
+          seen_siblings_during_stream = []
+
+          def _spy_export_stream(dest_stream, redact_pii=True):
+            seen_siblings_during_stream.extend(p.name for p in base.iterdir())
+            return orig_export_stream(dest_stream, redact_pii=redact_pii)
+
+          with mock.patch.object(
+              run_logger, "export_to_stream", side_effect=_spy_export_stream
+          ):
+            result_path = provenance.export_support_bundle(
+                bundle_path,
+                manifest_path=manifest_path,
+                redact_pii=True,
+            )
           run_logger.end_run()
+
+        self.assertFalse(
+            any("bundle_log" in name or name.endswith(".log") for name in seen_siblings_during_stream),
+            seen_siblings_during_stream,
+        )
 
         self.assertEqual(result_path, bundle_path.resolve())
         self.assertTrue(bundle_path.is_file())
@@ -545,6 +580,13 @@ class ProvenanceTest(unittest.TestCase):
     fake_ctk.CTkLabel.assert_called_once()
     label_text = fake_ctk.CTkLabel.call_args.kwargs["text"]
     self.assertIn("Unverified manual input", label_text)
+
+    fake_ctk_files = mock.Mock()
+    ui_utils.render_unverified_input_banner(
+        mock.Mock(), fake_ctk_files, watermark_text=provenance.UPLOADED_REPORT_WATERMARK
+    )
+    files_label = fake_ctk_files.CTkLabel.call_args.kwargs["text"]
+    self.assertIn("uploaded report", files_label.lower())
 
 
 if __name__ == "__main__":
