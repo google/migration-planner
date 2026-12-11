@@ -35,11 +35,7 @@ import re
 import urllib.parse
 from typing import Callable, Dict, Iterable, List
 
-RAW_OUTPUT_ENV = "MP_IT_RAW_OUTPUT"
-SECRET, TENANT_ID, CLIENT_ID = "<SECRET>", "<TENANT_ID>", "<CLIENT_ID>"
-TENANT, USER, SITE, OTHER = "<TENANT>", "<USER>", "<SITE>", "<OTHER>"
-# Shorter values are too likely to match ordinary words.
-_MIN_LENGTH = 4
+from tests.integration import constants
 
 
 def _url_encoded(value: str) -> str:
@@ -94,7 +90,7 @@ def build(credentials: Dict[str, str], entries: Iterable[str], secrets: Iterable
     entries: The users (email addresses) and sites (web addresses) being scanned.
     secrets: Any other secret values to hide, such as a deliberately wrong one.
   """
-  if os.environ.get(RAW_OUTPUT_ENV):
+  if os.environ.get(constants.RAW_OUTPUT_ENV):
     return str
 
   # Each text to look for, in lower case, and the placeholder that replaces it.
@@ -102,23 +98,23 @@ def build(credentials: Dict[str, str], entries: Iterable[str], secrets: Iterable
 
   def add(forms: Iterable[str], placeholder: str) -> None:
     for form in forms:
-      if len(form) >= _MIN_LENGTH:
+      if len(form) >= constants.REDACTION_MIN_LENGTH:
         placeholders.setdefault(form.lower(), placeholder)
 
   for secret in (credentials["CLIENT_SECRET"], *secrets):
     if secret:
-      add([secret, _url_encoded(secret)], SECRET)
-  add([credentials["TENANT_ID"]], TENANT_ID)
-  add([credentials["CLIENT_ID"]], CLIENT_ID)
+      add([secret, _url_encoded(secret)], constants.SECRET_PLACEHOLDER)
+  add([credentials["TENANT_ID"]], constants.TENANT_ID_PLACEHOLDER)
+  add([credentials["CLIENT_ID"]], constants.CLIENT_ID_PLACEHOLDER)
   entries = [str(entry).strip() for entry in entries]
   entries = [entry for entry in entries if _is_site(entry) or "@" in entry]
   for entry in entries:
     if _is_site(entry):
-      add(_site_forms(entry), SITE)
+      add(_site_forms(entry), constants.SITE_PLACEHOLDER)
     else:
-      add(_user_forms(entry), USER)
+      add(_user_forms(entry), constants.USER_PLACEHOLDER)
   for entry in entries:
-    add(_tenant_forms(_tenant_name(entry)), TENANT)
+    add(_tenant_forms(_tenant_name(entry)), constants.TENANT_PLACEHOLDER)
 
   # One pass over the text, ignoring case. The longest text is tried first, so
   # a whole address is replaced before a part of it.
