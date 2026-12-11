@@ -114,6 +114,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     super().__init__()
     self.factory = None
     self._runtime_summary_logged = False
+    # Certificates used by the current run, for the completion reminder.
+    self.certificate_reminders = []
+    self.pending_legacy_certificates = []
+    self.certificate_local_copies_removed = False
 
   def setup_variables(self):
     super().setup_variables()
@@ -1122,6 +1126,8 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
       
       self.log_msg(TEARDOWN_REMINDER)
+      for reminder_line in shallow_ui_helpers.certificate_reminder_lines(self):
+        self.log_msg(reminder_line)
       self.ui_update("phase_status", source="plan_generation", status="complete")
       time.sleep(2)
       self.ui_update("complete", data=file_metrics)
@@ -1132,6 +1138,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     finally:
       if monitor is not None:
         monitor.stop()
+      shallow_ui_helpers.close_scan_certificate_manager(self)
     
   # ==========================
   # VIEW: PROGRESS
@@ -1477,6 +1484,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               text_color=COLOR_TEXT_MAIN,
               justify="left",
           ).pack(anchor="w", padx=10, pady=(0, 10))
+
+      shallow_ui_helpers.build_certificate_reminder_banner(
+          self, self.view_results, ctk
+      )
 
       # Cards for simple metrics
       card_frame = ctk.CTkFrame(self.view_results, fg_color="transparent")
@@ -2251,6 +2262,8 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
     self._runtime_summary_logged = False
 
+    self.certificate_reminders = []
+    self.pending_legacy_certificates = []
     if getattr(self, "val_shallow_scan", False) and not is_report_upload:
       if not shallow_ui_helpers.ensure_certificates_and_prompt(self, config, ctk):
         return

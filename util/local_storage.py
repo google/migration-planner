@@ -12,78 +12,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Per-user local application data paths and owner-only file permissions."""
+"""Per-user local application data paths and owner-only file permissions.
+
+The owner-only helpers live in util.file_security and are re-exported here so
+existing callers keep using local_storage.ensure_private_dir() and
+local_storage.restrict_file_permissions().
+"""
 
 import logging
 import os
 import re
-import subprocess
 import sys
 from typing import Optional
 
+from util.file_security import ensure_private_dir
+from util.file_security import restrict_file_permissions
+
 logger = logging.getLogger(__name__)
 
+__all__ = [
+    "APP_DATA_DIR_NAME",
+    "CERTIFICATES_DIR_NAME",
+    "ensure_private_dir",
+    "get_app_data_dir",
+    "get_certificates_dir",
+    "get_outputs_dir",
+    "restrict_file_permissions",
+]
+
 APP_DATA_DIR_NAME = "MigrationPlanner"
+CERTIFICATES_DIR_NAME = "certificates"
 _SAFE_SUBDIR_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-
-
-def _apply_windows_owner_only_acl(path: str, is_dir: bool) -> None:
-  """Restricts a Windows file or directory ACL to the current user."""
-  username = os.environ.get("USERNAME")
-  if not username:
-    logger.warning(
-        "Skipping Windows ACL restriction for %s: USERNAME unset.", path
-    )
-    return
-  permission = f"{username}:(OI)(CI)F" if is_dir else f"{username}:F"
-  try:
-    result = subprocess.run(
-        ["icacls", path, "/inheritance:r", "/grant:r", permission],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
-    if result.returncode != 0:
-      logger.warning(
-          "icacls returned exit code %d for %s: %s",
-          result.returncode,
-          path,
-          (result.stderr or result.stdout).strip(),
-      )
-  except (OSError, subprocess.SubprocessError) as err:
-    logger.warning("Failed to restrict Windows ACL on %s: %s", path, err)
-
-
-def ensure_private_dir(path: str) -> str:
-  """Creates a directory if needed and restricts permissions to the current user."""
-  if os.path.islink(path):
-    raise ValueError(f"Refusing to use symlinked directory: {path}")
-  os.makedirs(path, mode=0o700, exist_ok=True)
-  if os.path.islink(path):
-    raise ValueError(f"Refusing to use symlinked directory: {path}")
-  if os.name == "posix":
-    try:
-      os.chmod(path, 0o700)
-    except OSError as err:
-      logger.warning("Failed to set 0700 permissions on %s: %s", path, err)
-  elif os.name == "nt" or sys.platform == "win32":
-    _apply_windows_owner_only_acl(path, is_dir=True)
-  return path
-
-
-def restrict_file_permissions(path: str) -> str:
-  """Restricts an existing regular file's permissions to the current user."""
-  if os.path.islink(path):
-    raise ValueError(f"Refusing to modify permissions on symlink: {path}")
-  if os.name == "posix":
-    try:
-      os.chmod(path, 0o600)
-    except OSError as err:
-      logger.warning("Failed to set 0600 permissions on %s: %s", path, err)
-  elif os.name == "nt" or sys.platform == "win32":
-    _apply_windows_owner_only_acl(path, is_dir=False)
-  return path
 
 
 def _resolve_env_base_dir(env_var: str, home_dir: str, fallback: str) -> str:
@@ -116,6 +75,13 @@ def get_app_data_dir() -> str:
     fallback = os.path.join(home_dir, ".local", "share")
     base_dir = _resolve_env_base_dir("XDG_DATA_HOME", home_dir, fallback)
   return ensure_private_dir(os.path.join(base_dir, APP_DATA_DIR_NAME))
+
+
+def get_certificates_dir() -> str:
+  """Returns the owner-only directory that holds Shallow Scan certificates."""
+  return ensure_private_dir(
+      os.path.join(get_app_data_dir(), CERTIFICATES_DIR_NAME)
+  )
 
 
 def get_outputs_dir(run_subdir: Optional[str] = None) -> str:

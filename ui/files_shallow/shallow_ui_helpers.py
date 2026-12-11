@@ -14,6 +14,7 @@
 
 """UI helpers, certificate modal prompt, and Shallow Scan formatting utilities."""
 
+import dataclasses
 import datetime
 import email.utils
 import logging
@@ -26,11 +27,9 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from core.cert_auth import (
-    check_certificate_exists,
-    generate_certificate,
-    load_certificate,
-)
+from core import cert_auth
+from util import credential_store
+from util import identifiers
 from util import redactor
 from util.auth_manager import TokenManager
 from util.constants import (
@@ -119,77 +118,96 @@ def on_shallow_scan_toggle(tool):
       widget.configure(state="disabled" if is_shallow else "normal")
 
 
-class CertDecryptionErrorDialog:
-  """Exact certificate decryption error modal dialog from splash-one."""
+@dataclasses.dataclass(frozen=True)
+class CertificateReminder:
+  """A certificate used by the current run, listed in the completion reminder."""
+
+  tenant_id: str
+  client_id: str
+  info: cert_auth.CertificateInfo
+
+
+def _tool_attr(tool, name: str, default=None):
+  """Reads an attribute stored on the tool instance, without Tk lookups."""
+  try:
+    return vars(tool).get(name, default)
+  except TypeError:
+    return default
+
+
+def _app_label(client_id: str) -> str:
+  return f"App {str(client_id)[:5]}..."
+
+
+def _format_date(value: datetime.datetime) -> str:
+  return value.strftime("%d %b %Y")
+
+
+def _center_on_parent(window, parent, width: int, height: int) -> None:
+  """Sizes a dialog and positions it over the middle of its parent window."""
+  x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+  y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
+  window.geometry(f"{width}x{height}+{x}+{y}")
+
+
+class CertificateUnlockDialog:
+  """Offers a new certificate when the saved one cannot be unlocked."""
 
   def __init__(self, parent, error_message: str, ctk):
+    self.result = None  # "generate" or None.
     self.dialog = ctk.CTkToplevel(parent)
-    self.dialog.title("Certificate Decryption Error")
-    self.dialog.geometry("500x260")
+    self.dialog.title("Certificate Unavailable")
     self.dialog.resizable(False, False)
     self.dialog.transient(parent)
     self.dialog.grab_set()
-
-    # Center relative to parent window
-    parent_x = parent.winfo_rootx()
-    parent_y = parent.winfo_rooty()
-    parent_w = parent.winfo_width()
-    parent_h = parent.winfo_height()
-    x = parent_x + (parent_w - 500) // 2
-    y = parent_y + (parent_h - 260) // 2
-    self.dialog.geometry(f"+{x}+{y}")
-
-    self.result = None  # "retry", "generate", or None
-
     self.dialog.configure(fg_color=COLOR_SURFACE)
+    _center_on_parent(self.dialog, parent, 500, 260)
 
     pad_frame = ctk.CTkFrame(self.dialog, fg_color="transparent")
     pad_frame.pack(fill="both", expand=True, padx=24, pady=24)
 
-    lbl_msg = ctk.CTkLabel(
+    ctk.CTkLabel(
         pad_frame,
         text=(
-            "Unable to decrypt existing certificate passkey using the provided"
-            " Client Secret. How would you like to proceed?"
+            "The saved certificate can't be unlocked on this device. Generate"
+            " a new certificate? You will upload it to Microsoft Entra ID and"
+            " can then remove the previous one."
         ),
         font=FONT_BODY_MEDIUM,
         text_color=COLOR_TEXT_MAIN,
         wraplength=450,
         justify="left",
         anchor="w",
-    )
-    lbl_msg.pack(anchor="w", pady=(0, 10))
+    ).pack(anchor="w", pady=(0, 10))
 
-    lbl_detail = ctk.CTkLabel(
+    ctk.CTkLabel(
         pad_frame,
-        text=f"Error details: {error_message}",
+        text=f"Details: {error_message}",
         font=FONT_BODY_SMALL,
         text_color=COLOR_ERROR,
         wraplength=450,
         justify="left",
         anchor="w",
-    )
-    lbl_detail.pack(anchor="w", pady=(0, 24))
+    ).pack(anchor="w", pady=(0, 24))
 
     btn_frame = ctk.CTkFrame(pad_frame, fg_color="transparent")
     btn_frame.pack(fill="x", side="bottom")
 
-    self.btn_retry = ctk.CTkButton(
+    ctk.CTkButton(
         btn_frame,
-        text="Retry with existing secret",
+        text="Cancel",
         font=FONT_BODY_BOLD,
-        width=180,
+        width=140,
         height=36,
         fg_color="transparent",
         border_width=1,
         border_color=COLOR_OUTLINE,
         text_color=COLOR_PRIMARY,
         hover_color=COLOR_SECONDARY_HOVER,
-        command=self._on_retry,
-    )
-    self.btn_retry.pack(side="left")
+        command=self._on_close,
+    ).pack(side="left")
 
-    self.btn_generate = ctk.CTkButton(
+    ctk.CTkButton(
         btn_frame,
         text="Generate new certificate",
         font=FONT_BODY_BOLD,
@@ -199,15 +217,9 @@ class CertDecryptionErrorDialog:
         text_color="white",
         hover_color=COLOR_PRIMARY_HOVER,
         command=self._on_generate,
-    )
-    self.btn_generate.pack(side="right")
+    ).pack(side="right")
 
     self.dialog.protocol("WM_DELETE_WINDOW", self._on_close)
-
-  def _on_retry(self):
-    self.result = "retry"
-    self.dialog.grab_release()
-    self.dialog.destroy()
 
   def _on_generate(self):
     self.result = "generate"
@@ -220,50 +232,307 @@ class CertDecryptionErrorDialog:
     self.dialog.destroy()
 
 
+class PassphraseDialog:
+  """Asks for the certificate passphrase when no OS credential store exists.
+
+  In create mode the user chooses a passphrase (entered twice) or keeps the
+  certificate in memory for this session only. In unlock mode the user enters
+  the passphrase chosen earlier or asks for a new certificate.
+  """
+
+  def __init__(
+      self,
+      parent,
+      ctk,
+      *,
+      client_id: str,
+      create: bool,
+      error_message: Optional[str] = None,
+  ):
+    self.action = None  # "submit", "session_only", "generate" or None.
+    self.passphrase = None
+    self._create = create
+    self.dialog = ctk.CTkToplevel(parent)
+    self.dialog.title("Protect Certificate" if create else "Unlock Certificate")
+    self.dialog.resizable(False, False)
+    self.dialog.transient(parent)
+    self.dialog.grab_set()
+    self.dialog.configure(fg_color=COLOR_SURFACE)
+    _center_on_parent(self.dialog, parent, 540, 380 if create else 300)
+
+    pad_frame = ctk.CTkFrame(self.dialog, fg_color="transparent")
+    pad_frame.pack(fill="both", expand=True, padx=24, pady=20)
+
+    if create:
+      intro = (
+          "No OS credential store is available on this system. Choose a"
+          " passphrase to protect the certificate for"
+          f" {_app_label(client_id)} on this device; you will enter it again"
+          " in later sessions.\n\nOr keep the certificate in memory for this"
+          " session only and upload a new one next time."
+      )
+    else:
+      intro = (
+          "Enter the passphrase that protects the certificate for"
+          f" {_app_label(client_id)}."
+      )
+    ctk.CTkLabel(
+        pad_frame,
+        text=intro,
+        font=FONT_BODY_MEDIUM,
+        text_color=COLOR_TEXT_MAIN,
+        wraplength=490,
+        justify="left",
+        anchor="w",
+    ).pack(anchor="w", pady=(0, 12))
+
+    self._entry = ctk.CTkEntry(
+        pad_frame,
+        show="\u2022",
+        width=490,
+        placeholder_text=(
+            f"Passphrase (at least {cert_auth.MIN_PASSPHRASE_LENGTH}"
+            " characters)"
+            if create
+            else "Passphrase"
+        ),
+    )
+    self._entry.pack(anchor="w", pady=(0, 8))
+    self._confirm_entry = None
+    if create:
+      self._confirm_entry = ctk.CTkEntry(
+          pad_frame,
+          show="\u2022",
+          width=490,
+          placeholder_text="Confirm passphrase",
+      )
+      self._confirm_entry.pack(anchor="w", pady=(0, 8))
+
+    self._error_label = ctk.CTkLabel(
+        pad_frame,
+        text=error_message or "",
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_ERROR,
+        wraplength=490,
+        justify="left",
+        anchor="w",
+    )
+    self._error_label.pack(anchor="w", pady=(0, 8))
+
+    btn_frame = ctk.CTkFrame(pad_frame, fg_color="transparent")
+    btn_frame.pack(fill="x", side="bottom")
+    ctk.CTkButton(
+        btn_frame,
+        text="Session only" if create else "Generate new certificate",
+        font=FONT_BODY_BOLD,
+        width=200,
+        height=36,
+        fg_color="transparent",
+        border_width=1,
+        border_color=COLOR_OUTLINE,
+        text_color=COLOR_PRIMARY,
+        hover_color=COLOR_SECONDARY_HOVER,
+        command=self._on_secondary,
+    ).pack(side="left")
+    ctk.CTkButton(
+        btn_frame,
+        text="Use passphrase" if create else "Unlock",
+        font=FONT_BODY_BOLD,
+        width=160,
+        height=36,
+        fg_color=COLOR_PRIMARY,
+        text_color="white",
+        hover_color=COLOR_PRIMARY_HOVER,
+        command=self._on_submit,
+    ).pack(side="right")
+
+    for entry in (self._entry, self._confirm_entry):
+      if entry is not None:
+        entry.bind("<Return>", lambda _event: self._on_submit())
+    self.dialog.protocol("WM_DELETE_WINDOW", self._on_close)
+    self.dialog.after(100, self._entry.focus_set)
+
+  def _close(self):
+    self.dialog.grab_release()
+    self.dialog.destroy()
+
+  def _on_submit(self):
+    value = self._entry.get()
+    if self._create:
+      try:
+        cert_auth.validate_passphrase(value)
+      except ValueError as err:
+        self._error_label.configure(text=str(err))
+        return
+      if value != self._confirm_entry.get():
+        self._error_label.configure(text="The passphrases do not match.")
+        return
+    elif not value:
+      self._error_label.configure(text="Enter the passphrase.")
+      return
+    self.passphrase = value
+    self.action = "submit"
+    self._close()
+
+  def _on_secondary(self):
+    self.action = "session_only" if self._create else "generate"
+    self._close()
+
+  def _on_close(self):
+    self.action = None
+    self._close()
+
+
+def _run_with_progress(tool, ctk, title: str, message: str, func):
+  """Runs func on a worker thread behind a small progress dialog.
+
+  Returns:
+    Tuple (result, error): the value returned by func, or the exception it
+    raised.
+  """
+  outcome = {}
+  dialog = ctk.CTkToplevel(tool)
+  dialog.title(title)
+  dialog.resizable(False, False)
+  dialog.configure(fg_color=COLOR_SURFACE)
+  dialog.transient(tool)
+  dialog.grab_set()
+  _center_on_parent(dialog, tool, 440, 130)
+  # The work cannot be interrupted, so the close button is ignored.
+  dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+
+  pad_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+  pad_frame.pack(fill="both", expand=True, padx=24, pady=24)
+  ctk.CTkLabel(
+      pad_frame,
+      text=message,
+      font=FONT_BODY_BOLD,
+      text_color=COLOR_TEXT_MAIN,
+      anchor="w",
+  ).pack(anchor="w", pady=(0, 16))
+  progress = ctk.CTkProgressBar(
+      pad_frame, mode="indeterminate", progress_color=COLOR_PRIMARY
+  )
+  progress.pack(fill="x")
+  progress.start()
+
+  def _worker():
+    try:
+      outcome["result"] = func()
+    except Exception as error:  # pylint: disable=broad-except
+      outcome["error"] = error
+    finally:
+      outcome["done"] = True
+
+  def _poll():
+    if outcome.get("done"):
+      progress.stop()
+      dialog.grab_release()
+      dialog.destroy()
+    else:
+      dialog.after(100, _poll)
+
+  threading.Thread(target=_worker, daemon=True).start()
+  dialog.after(100, _poll)
+  tool.wait_window(dialog)
+  return outcome.get("result"), outcome.get("error")
+
+
+def _upload_intro_text(
+    reason: str,
+    loaded: cert_auth.LoadedCertificate,
+    previous: Optional[cert_auth.CertificateInfo],
+) -> str:
+  expires = _format_date(loaded.info.not_valid_after)
+  now = datetime.datetime.now(datetime.timezone.utc)
+  if reason == "renewal" and previous is not None:
+    verb = "expired" if previous.not_valid_after <= now else "expires"
+    lead = (
+        f"The current certificate for this app {verb} on"
+        f" {_format_date(previous.not_valid_after)}. A replacement has been"
+        " generated."
+    )
+  elif reason == "legacy":
+    lead = (
+        "Certificates are now kept in your user profile. A replacement"
+        " certificate has been generated for this app."
+    )
+  elif reason == "replacement":
+    lead = "A replacement certificate has been generated for this app."
+  else:
+    lead = "A new certificate has been generated for SharePoint app-only access."
+  return f"{lead} It is valid until {expires}."
+
+
+def _upload_steps_text(
+    loaded: cert_auth.LoadedCertificate,
+    client_id: str,
+    previous: Optional[cert_auth.CertificateInfo],
+) -> str:
+  steps = [
+      "1. Locate the certificate file generated at:\n"
+      f"   {loaded.pem_path}\n"
+      "   Tip: paste the copied path into the file name box of the upload"
+      " dialog (on macOS, press \u2318\u21e7G first).",
+      "2. Log in to the Microsoft Azure portal and navigate to the App"
+      f" Registration with Client ID:\n   {client_id}",
+      "3. Upload the certificate under:\n"
+      "   Certificates & secrets -> Certificates -> Upload certificate",
+      "4. Check that the thumbprint shown in the portal is:\n"
+      f"   {loaded.info.sha1_thumbprint}",
+  ]
+  if previous is not None:
+    steps.append(
+        "5. Delete the previous certificate with thumbprint:\n"
+        f"   {previous.sha1_thumbprint}"
+    )
+  return "\n\n".join(steps)
+
+
 def _show_cert_upload_instructions_modal(
-    parent, pem_path: str, client_id: str, secret: str, tenant_id: str, ctk
+    parent,
+    loaded: cert_auth.LoadedCertificate,
+    client_id: str,
+    ctk,
+    *,
+    reason: str = "new",
+    previous: Optional[cert_auth.CertificateInfo] = None,
 ) -> bool:
-  """Displays certificate upload instructions screen matching splash-one when a new certificate is generated."""
+  """Shows upload instructions for a newly generated certificate.
+
+  Returns:
+    True once the user confirms the upload and certificate.pem still matches
+    the generated certificate.
+  """
   confirmed = {"proceed": False}
+  width, height = 740, (700 if previous is not None else 640)
 
   modal = ctk.CTkToplevel(parent)
   modal.title("Certificate Upload")
-  modal.geometry("700x520")
   modal.configure(fg_color=COLOR_SURFACE)
   modal.transient(parent)
   modal.grab_set()
-
-  parent_x = parent.winfo_rootx()
-  parent_y = parent.winfo_rooty()
-  parent_w = parent.winfo_width()
-  parent_h = parent.winfo_height()
-  x = parent_x + (parent_w - 700) // 2
-  y = parent_y + (parent_h - 520) // 2
-  modal.geometry(f"+{x}+{y}")
+  _center_on_parent(modal, parent, width, height)
 
   cert_container = ctk.CTkFrame(modal, fg_color="transparent")
-  cert_container.pack(pady=30, padx=40, fill="both", expand=True)
+  cert_container.pack(pady=24, padx=36, fill="both", expand=True)
 
   ctk.CTkLabel(
       cert_container,
       text="Certificate Upload",
       font=FONT_HEADER_MEDIUM,
       text_color=COLOR_PRIMARY,
-  ).pack(anchor="w", pady=(0, 15))
+  ).pack(anchor="w", pady=(0, 10))
 
-  intro_text = (
-      "A new security certificate has been generated for hybrid authentication."
-  )
   ctk.CTkLabel(
       cert_container,
-      text=intro_text,
+      text=_upload_intro_text(reason, loaded, previous),
       font=FONT_BODY_MEDIUM,
       text_color=COLOR_TEXT_MAIN,
       justify="left",
-      wraplength=620,
-  ).pack(anchor="w", pady=(0, 10))
+      wraplength=660,
+  ).pack(anchor="w", pady=(0, 8))
 
-  # Prominent Configuration Callout Card matching splash-one
   cert_info_card = ctk.CTkFrame(
       cert_container,
       fg_color=COLOR_TONAL_BG,
@@ -271,7 +540,7 @@ def _show_cert_upload_instructions_modal(
       border_color=COLOR_OUTLINE_LIGHT,
       corner_radius=8,
   )
-  cert_info_card.pack(fill="x", pady=(15, 25))
+  cert_info_card.pack(fill="x", pady=(10, 14))
 
   header_row = ctk.CTkFrame(cert_info_card, fg_color="transparent")
   header_row.pack(fill="x", padx=15, pady=(15, 5))
@@ -284,11 +553,28 @@ def _show_cert_upload_instructions_modal(
       justify="left",
   ).pack(side="left")
 
-  def _copy_path(btn):
+  def _copy(btn, value: str, label: str):
     parent.clipboard_clear()
-    parent.clipboard_append(pem_path)
-    btn.configure(text="Copied ✓")
-    modal.after(1500, lambda: btn.configure(text="Copy Path"))
+    parent.clipboard_append(value)
+    btn.configure(text="Copied \u2713")
+    modal.after(1500, lambda: btn.configure(text=label))
+
+  btn_thumbprint = ctk.CTkButton(
+      header_row,
+      text="Copy Thumbprint",
+      width=130,
+      height=28,
+      fg_color=COLOR_SURFACE,
+      text_color=COLOR_PRIMARY,
+      hover_color=COLOR_SECONDARY_HOVER,
+      font=FONT_BODY_SMALL,
+  )
+  btn_thumbprint.configure(
+      command=lambda b=btn_thumbprint: _copy(
+          b, loaded.info.sha1_thumbprint, "Copy Thumbprint"
+      )
+  )
+  btn_thumbprint.pack(side="right", padx=(8, 0))
 
   btn_copy = ctk.CTkButton(
       header_row,
@@ -300,37 +586,52 @@ def _show_cert_upload_instructions_modal(
       hover_color=COLOR_SECONDARY_HOVER,
       font=FONT_BODY_SMALL,
   )
-  btn_copy.configure(command=lambda b=btn_copy: _copy_path(b))
+  btn_copy.configure(
+      command=lambda b=btn_copy: _copy(b, str(loaded.pem_path), "Copy Path")
+  )
   btn_copy.pack(side="right")
 
-  instructions_body = (
-      f"1. Locate the certificate file generated at:\n   {pem_path}\n\n"
-      f"2. Log in to the Microsoft Azure portal and navigate to the App Registration with Client ID:\n   {client_id}\n\n"
-      "3. Upload the certificate under:\n   Certificates & secrets -> Certificates -> Upload certificate"
-  )
   ctk.CTkLabel(
       cert_info_card,
-      text=instructions_body,
+      text=_upload_steps_text(loaded, client_id, previous),
       font=FONT_BODY_MEDIUM,
       text_color=COLOR_TEXT_MAIN,
       justify="left",
-      wraplength=580,
+      wraplength=640,
   ).pack(anchor="w", padx=15, pady=(0, 15))
 
+  if not loaded.pfx_written:
+    ctk.CTkLabel(
+        cert_container,
+        text=(
+            "This certificate is kept in memory for this session only. You"
+            " will be asked to upload a new certificate next time."
+        ),
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_TEXT_SUB,
+        justify="left",
+        wraplength=660,
+    ).pack(anchor="w", pady=(0, 8))
+
   def on_cert_continue_clicked():
-    """Validates certificate after user claims to have uploaded it and continues."""
-    try:
-      load_certificate(secret, tenant_id=tenant_id, client_id=client_id)
-      confirmed["proceed"] = True
-      modal.grab_release()
-      modal.destroy()
-    except Exception as e:
-      logger.error(f"Certificate validation failed: {e}", exc_info=True)
+    """Confirms the upload after checking that certificate.pem is unchanged."""
+    if not cert_auth.verify_public_certificate_file(loaded):
+      logger.error(
+          "certificate.pem for %s no longer matches the generated certificate.",
+          _app_label(client_id),
+      )
       messagebox.showerror(
-          "Certificate Verification Error",
-          f"Unable to verify certificate.\n\nError: {e}",
+          "Certificate File Changed",
+          "The certificate file no longer matches the certificate generated"
+          " for this app. Remove the certificate you uploaded from Microsoft"
+          " Entra ID, then start the scan again to generate a new one.",
           parent=modal,
       )
+      confirmed["proceed"] = False
+    else:
+      confirmed["proceed"] = True
+    modal.grab_release()
+    modal.destroy()
 
   def on_cancel():
     confirmed["proceed"] = False
@@ -355,7 +656,7 @@ def _show_cert_upload_instructions_modal(
 
 
 def validate_credentials(config) -> Optional[str]:
-  """Validates that Tenant ID, Client ID(s), and Client Secret(s) are provided and paired."""
+  """Checks that credentials are provided, paired, and well-formed."""
   tenant_id = (getattr(config, "tenant_id", "") or "").strip()
   client_ids = getattr(config, "client_ids", None) or []
   client_secrets = getattr(config, "client_secrets", None) or []
@@ -366,82 +667,359 @@ def validate_credentials(config) -> Optional[str]:
     )
   if len(client_ids) != len(client_secrets):
     return "The number of Client IDs and Client Secrets must match."
-  return None
+  return identifiers.find_identifier_error(tenant_id, client_ids)
+
+
+def _confirm_renewal(tool, client_id: str, info: cert_auth.CertificateInfo) -> bool:
+  """Asks whether to replace a certificate that is close to expiry now."""
+  now = datetime.datetime.now(datetime.timezone.utc)
+  days_left = max(0, (info.not_valid_after - now).days)
+  return messagebox.askyesno(
+      title="Certificate Renewal",
+      message=(
+          f"The certificate for {_app_label(client_id)} expires on"
+          f" {_format_date(info.not_valid_after)} ({days_left} days left).\n\n"
+          "Generate a replacement now? You will upload it to Microsoft Entra"
+          " ID and remove the current one.\n\nChoose No to keep using the"
+          " current certificate for this scan."
+      ),
+      parent=tool,
+  )
+
+
+def _unlock_saved_certificate(tool, tenant_id: str, client_id: str, ctk):
+  """Loads the saved certificate, asking for a passphrase when needed.
+
+  Returns:
+    Tuple (certificate, action) where action is "loaded", "generate" (the
+    user asked for a new certificate) or "cancel".
+  """
+  passphrase = None
+  while True:
+    try:
+      loaded = cert_auth.load_certificate(
+          tenant_id, client_id, passphrase=passphrase
+      )
+      return loaded, "loaded"
+    except cert_auth.CertificateSetupRequired:
+      return None, "generate"
+    except cert_auth.CertificateLocked as err:
+      logger.warning("Saved certificate is unavailable: %s", err)
+      store = credential_store.get_credential_store()
+      if store.mode is credential_store.StoreMode.SESSION:
+        dialog = PassphraseDialog(
+            tool,
+            ctk,
+            client_id=client_id,
+            create=False,
+            error_message=str(err) if passphrase else None,
+        )
+        tool.wait_window(dialog.dialog)
+        if dialog.action == "submit":
+          passphrase = dialog.passphrase
+          continue
+        return None, ("generate" if dialog.action == "generate" else "cancel")
+      dialog = CertificateUnlockDialog(tool, str(err), ctk)
+      tool.wait_window(dialog.dialog)
+      return None, ("generate" if dialog.result == "generate" else "cancel")
+    except (OSError, ValueError) as err:
+      logger.error("Saved certificate could not be loaded: %s", err)
+      messagebox.showerror(
+          "Certificate Error",
+          f"Unable to load the saved certificate.\n\nError: {err}",
+          parent=tool,
+      )
+      return None, "cancel"
+
+
+def _generate_app_certificate(tool, tenant_id: str, client_id: str, ctk):
+  """Generates a certificate for an app, asking for a passphrase if needed.
+
+  Returns:
+    The new certificate, or None when cancelled or generation failed.
+  """
+  passphrase = None
+  if credential_store.get_credential_store().mode is (
+      credential_store.StoreMode.SESSION
+  ):
+    dialog = PassphraseDialog(tool, ctk, client_id=client_id, create=True)
+    tool.wait_window(dialog.dialog)
+    if dialog.action == "submit":
+      passphrase = dialog.passphrase
+    elif dialog.action != "session_only":
+      return None
+
+  label = _app_label(client_id)
+  loaded, error = _run_with_progress(
+      tool,
+      ctk,
+      "Generating Certificate",
+      f"Generating a certificate for {label}",
+      lambda: cert_auth.generate_certificate(
+          tenant_id, client_id, passphrase=passphrase
+      ),
+  )
+  if isinstance(error, credential_store.CredentialStoreError):
+    logger.warning("OS credential store is unavailable: %s", error)
+    tool.log_msg(
+        "The OS credential store is unavailable; continuing with session"
+        " storage."
+    )
+    credential_store.use_session_store()
+    return _generate_app_certificate(tool, tenant_id, client_id, ctk)
+  if error is not None:
+    logger.error("Certificate generation failed: %s", error, exc_info=error)
+    messagebox.showerror(
+        "Certificate Generation Error",
+        f"Unable to generate certificate: {error}",
+        parent=tool,
+    )
+    return None
+  tool.log_msg(
+      f"Generated a certificate for {label} (thumbprint"
+      f" {loaded.info.sha1_thumbprint}, expires"
+      f" {_format_date(loaded.info.not_valid_after)})."
+  )
+  return loaded
+
+
+def _log_legacy_reminder(tool, legacy) -> None:
+  """Logs the thumbprint of a certificate created by an earlier version."""
+  if legacy is None or legacy.info is None:
+    return
+  tool.log_msg(
+      "[REMINDER] A certificate created by an earlier version (thumbprint"
+      f" {legacy.info.sha1_thumbprint}) was found in the project folder. It"
+      " is removed after the certificate check succeeds; also delete it from"
+      " Microsoft Entra ID if it is still listed there."
+  )
+
+
+def _prepare_app_certificate(tool, tenant_id: str, client_id: str, ctk):
+  """Returns a ready certificate for one app, or None if the user cancels."""
+  label = _app_label(client_id)
+  try:
+    status = cert_auth.get_certificate_status(tenant_id, client_id)
+  except (OSError, ValueError) as err:
+    logger.error("Certificate status check failed for %s: %s", label, err)
+    messagebox.showerror(
+        "Certificate Storage Error",
+        f"Unable to prepare the certificate folder for {label}.\n\nError: {err}",
+        parent=tool,
+    )
+    return None
+
+  # A folder left by an earlier version is removed once the check succeeds.
+  legacy = cert_auth.find_legacy_certificate(tenant_id, client_id)
+  if legacy is not None:
+    pending = _tool_attr(tool, "pending_legacy_certificates")
+    if isinstance(pending, list):
+      pending.append(legacy)
+
+  previous = status.info
+  reason = "replacement"
+  if status.state in cert_auth.USABLE_STATES:
+    loaded, action = _unlock_saved_certificate(tool, tenant_id, client_id, ctk)
+    if action == "cancel":
+      return None
+    if action == "loaded":
+      if status.state is cert_auth.CertificateState.VALID or not (
+          _confirm_renewal(tool, client_id, loaded.info)
+      ):
+        tool.log_msg(
+            f"Using the saved certificate for {label} (thumbprint"
+            f" {loaded.info.sha1_thumbprint}, expires"
+            f" {_format_date(loaded.info.not_valid_after)})."
+        )
+        _log_legacy_reminder(tool, legacy)
+        return loaded
+      previous = loaded.info
+      reason = "renewal"
+  elif status.state is cert_auth.CertificateState.EXPIRED:
+    reason = "renewal"
+  elif status.state is cert_auth.CertificateState.MISSING:
+    previous = legacy.info if legacy is not None else None
+    reason = "legacy" if legacy is not None else "new"
+
+  loaded = _generate_app_certificate(tool, tenant_id, client_id, ctk)
+  if loaded is None:
+    return None
+  if not _show_cert_upload_instructions_modal(
+      tool, loaded, client_id, ctk, reason=reason, previous=previous
+  ):
+    return None
+  tool.log_msg(
+      f"Certificate upload confirmed for {label} (thumbprint"
+      f" {loaded.info.sha1_thumbprint})."
+  )
+  if reason != "legacy":
+    _log_legacy_reminder(tool, legacy)
+  return loaded
 
 
 def ensure_certificates_and_prompt(tool, config, ctk) -> bool:
-  """Verifies or generates certificates matching exact splash-one flow.
+  """Makes sure every app has a usable certificate before a Shallow Scan.
 
-  - If certificate exists and unlocks with client secret: proceeds immediately
-    without generating a new certificate or showing upload instructions.
-  - If certificate exists but decryption fails: shows CertDecryptionErrorDialog
-    with 'Retry with existing secret' and 'Generate new certificate'.
-  - If certificate does not exist: generates new certificate and shows upload
-    instructions screen.
+  - A valid saved certificate is unlocked from the OS credential store and
+    used without prompting.
+  - A certificate within the renewal window can be replaced now or kept for
+    this scan.
+  - A missing, expired or unusable certificate is generated again and the
+    upload instructions are shown, listing the previous thumbprint to remove
+    from Microsoft Entra ID. A certificate folder left in the project folder
+    by an earlier version is removed once the certificate check succeeds.
+  - Without an OS credential store, the user chooses a passphrase or keeps
+    the certificate in memory for this session only.
+
+  Returns:
+    True when every app has a certificate ready to use.
   """
   cred_error = validate_credentials(config)
   if cred_error:
-    messagebox.showerror("Missing Credentials", cred_error, parent=tool)
+    messagebox.showerror("Check Credentials", cred_error, parent=tool)
     return False
 
-  tenant = config.tenant_id
-  for client, secret in zip(config.client_ids, config.client_secrets):
-    if check_certificate_exists(tenant_id=tenant, client_id=client):
-      try:
-        # Decrypt the PFX certificate using the client secret
-        load_certificate(secret, tenant_id=tenant, client_id=client)
-        tool.log_msg(
-            f"Existing security certificate for App {client[:5]}... unlocked and validated."
+  reminders = []
+  tool.certificate_reminders = reminders
+  tool.pending_legacy_certificates = []
+  tool.certificate_local_copies_removed = False
+  for client in config.client_ids:
+    loaded = _prepare_app_certificate(tool, config.tenant_id, client, ctk)
+    if loaded is None:
+      return False
+    reminders.append(
+        CertificateReminder(
+            tenant_id=config.tenant_id, client_id=client, info=loaded.info
         )
-      except Exception as e:
-        logger.error(f"Certificate decryption/load failed: {e}", exc_info=True)
-        err_dialog = CertDecryptionErrorDialog(tool, str(e), ctk)
-        tool.wait_window(err_dialog.dialog)
-
-        if err_dialog.result == "retry":
-          logger.info("Option 1 chosen: Retry connection with correct client secret.")
-          return False
-        elif err_dialog.result == "generate":
-          logger.info("Option 2 chosen: Overwrite and generate a new certificate.")
-          try:
-            pem_path, _ = generate_certificate(
-                secret, tenant_id=tenant, client_id=client
-            )
-            if not _show_cert_upload_instructions_modal(
-                tool, pem_path, client, secret, tenant, ctk
-            ):
-              return False
-          except Exception as gen_err:
-            logger.error(f"Certificate generation failed: {gen_err}", exc_info=True)
-            messagebox.showerror(
-                "Certificate Generation Error",
-                f"Unable to generate certificate: {gen_err}",
-                parent=tool,
-            )
-            return False
-        else:
-          logger.info("Decryption modal closed without option selection.")
-          return False
-    else:
-      try:
-        # Generate new certificate and pfx encrypted with the client secret
-        pem_path, _ = generate_certificate(
-            secret, tenant_id=tenant, client_id=client
-        )
-        if not _show_cert_upload_instructions_modal(
-            tool, pem_path, client, secret, tenant, ctk
-        ):
-          return False
-      except Exception as e:
-        logger.error(f"Certificate generation failed: {e}", exc_info=True)
-        messagebox.showerror(
-            "Certificate Generation Error",
-            f"Unable to generate certificate: {e}",
-            parent=tool,
-        )
-        return False
-
+    )
   return True
+
+
+def _remove_pending_legacy_certificates(tool) -> None:
+  """Removes legacy certificate folders once the new certificates work."""
+  pending = _tool_attr(tool, "pending_legacy_certificates")
+  if not isinstance(pending, list):
+    return
+  for legacy in pending:
+    try:
+      if cert_auth.remove_legacy_certificate(legacy):
+        tool.log_msg(
+            "Removed the previous certificate files from the project folder."
+        )
+    except (OSError, ValueError) as err:
+      logger.warning(
+          "Could not remove the previous certificate folder %s: %s",
+          legacy.directory,
+          err,
+      )
+  pending.clear()
+
+
+def certificate_reminder_lines(tool) -> list[str]:
+  """Returns run-log lines that list the certificates to remove later."""
+  reminders = _tool_attr(tool, "certificate_reminders")
+  if not isinstance(reminders, list):
+    return []
+  return [
+      "[REMINDER] When your assessment is finished, delete the certificate"
+      f" with thumbprint {item.info.sha1_thumbprint} (expires"
+      f" {_format_date(item.info.not_valid_after)}) for"
+      f" {_app_label(item.client_id)} from Microsoft Entra ID (App"
+      " registrations > Certificates & secrets > Certificates)."
+      for item in reminders
+  ]
+
+
+def _remove_local_certificates(tool, button) -> None:
+  """Deletes this run's certificates and saved passphrases from this device."""
+  reminders = _tool_attr(tool, "certificate_reminders") or []
+  if not messagebox.askyesno(
+      title="Remove Certificate",
+      message=(
+          "Delete the certificate and its saved passphrase from this device?"
+          "\n\nThe next Shallow Scan will generate a new certificate to"
+          " upload. The certificate uploaded to Microsoft Entra ID is not"
+          " changed; delete it in the Azure portal."
+      ),
+      parent=tool,
+  ):
+    return
+  failures = []
+  for item in reminders:
+    try:
+      cert_auth.remove_local_certificate(item.tenant_id, item.client_id)
+    except (OSError, ValueError) as err:
+      failures.append(f"{_app_label(item.client_id)}: {err}")
+  close_scan_certificate_manager(tool)
+  if failures:
+    logger.error("Local certificate removal incomplete: %s", failures)
+    messagebox.showerror(
+        "Remove Certificate",
+        "Some certificate files could not be removed:\n\n" + "\n".join(failures),
+        parent=tool,
+    )
+    return
+  tool.certificate_local_copies_removed = True
+  tool.log_msg("Removed the local certificate and saved passphrase from this device.")
+  button.configure(text="Removed from this device", state="disabled")
+
+
+def build_certificate_reminder_banner(tool, parent, ctk) -> None:
+  """Adds the certificate cleanup reminder to the results view, if relevant."""
+  reminders = _tool_attr(tool, "certificate_reminders")
+  if not isinstance(reminders, list) or not reminders:
+    return
+  details = "\n".join(
+      f"{_app_label(item.client_id)} thumbprint {item.info.sha1_thumbprint},"
+      f" expires {_format_date(item.info.not_valid_after)}"
+      for item in reminders
+  )
+  frame = ctk.CTkFrame(parent, fg_color="transparent")
+  frame.pack(fill="x", padx=10, pady=(0, 10))
+  ctk.CTkLabel(
+      frame,
+      text=(
+          "Certificate cleanup: when your assessment is finished, delete the"
+          " uploaded certificate from Microsoft Entra ID (App registrations >"
+          f" Certificates & secrets > Certificates).\n{details}"
+      ),
+      font=FONT_BODY_BOLD,
+      text_color=COLOR_TEXT_MAIN,
+      justify="left",
+      anchor="w",
+      wraplength=760,
+  ).pack(side="left", anchor="w")
+  removed = bool(_tool_attr(tool, "certificate_local_copies_removed", False))
+  button = ctk.CTkButton(
+      frame,
+      text=(
+          "Removed from this device"
+          if removed
+          else "Remove certificate from this device"
+      ),
+      width=250,
+      height=32,
+      state="disabled" if removed else "normal",
+      fg_color=COLOR_SURFACE,
+      text_color=COLOR_PRIMARY,
+      hover_color=COLOR_SECONDARY_HOVER,
+      border_width=1,
+      border_color=COLOR_OUTLINE,
+      font=FONT_BODY_SMALL,
+  )
+  button.configure(command=lambda: _remove_local_certificates(tool, button))
+  button.pack(side="right", padx=(10, 0))
+
+
+def close_scan_certificate_manager(tool) -> None:
+  """Closes the scan's SharePoint certificate token manager, if any."""
+  factory = _tool_attr(tool, "factory")
+  close = getattr(factory, "close_cert_token_manager", None)
+  if callable(close):
+    try:
+      close()
+    except Exception as err:  # pylint: disable=broad-except
+      logger.debug("Closing the certificate token manager failed: %s", err)
 
 
 # Transient 5xx retries allowed during the pre-flight check. Throttling
@@ -725,7 +1303,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
         backoff=config.backoff,
     ) as cert_manager:
       _apply_preflight_retry_policy(cert_manager.session)
-      cert_manager.load_or_generate_all_certificates(current_logger)
+      cert_manager.load_all_certificates(current_logger)
       log(f"Certificate check: requesting a certificate-based SharePoint token for {domain}...")
       _call_raising_throttling(
           lambda: cert_manager.ensure_domain_authenticated(domain, current_logger),
@@ -848,6 +1426,7 @@ def run_certificate_auth_check(tool, config, ctk) -> bool:
     success, detail = outcome.get("result", (False, "Check did not complete."))
     if success:
       tool.log_msg(f"Certificate authentication verified for {detail}.")
+      _remove_pending_legacy_certificates(tool)
       return True
 
     logger.error(f"Certificate authentication check failed: {detail}")
