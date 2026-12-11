@@ -330,6 +330,52 @@ def log_exception(message: str, exc_info: ExcInfo) -> None:
   _logger.critical(message, exc_info=exc_info)
 
 
+def export_to_stream(dest_stream: Any, redact_pii: bool = True) -> None:
+  """Streams the active run log to a text stream, sanitizing secrets and optionally PII.
+
+  The copy is bounded by a size snapshot taken at a record boundary, so the
+  export never ends in a half-written line even while other threads keep
+  logging.
+
+  Args:
+    dest_stream: Writable text stream (e.g. an open file or TextIOWrapper).
+    redact_pii: When True (default), masks emails, tenant domains, SharePoint
+      URLs, and local paths alongside secrets. When False, masks secrets only.
+
+  Raises:
+    FileNotFoundError: If there is no active run file.
+  """
+  handler = _active_handler
+  if not isinstance(handler, _RunFileHandler):
+    raise FileNotFoundError("No active log file to export.")
+
+  remaining = handler.snapshot_size()
+  sanitizer = redactor.sanitize_pii if redact_pii else redactor.sanitize_secrets
+
+  with open(handler.path, "rb") as src:
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = ""
+    while remaining > 0:
+      chunk = src.read(min(_EXPORT_CHUNK_BYTES, remaining))
+      if not chunk:
+        break
+      remaining -= len(chunk)
+      text = pending + decoder.decode(chunk, final=(remaining == 0))
+      lines = text.splitlines(keepends=True)
+      if lines and (
+          not lines[-1].endswith(("\n", "\r"))
+          or (remaining > 0 and lines[-1].endswith("\r"))
+      ):
+        pending = lines.pop()
+      else:
+        pending = ""
+      for line in lines:
+        dest_stream.write(sanitizer(line))
+    tail = pending + decoder.decode(b"", final=True)
+    if tail:
+      dest_stream.write(sanitizer(tail))
+
+
 def export_to(dest_path: str, redact_pii: bool = True) -> None:
   """Copies the active run file to dest_path, sanitizing secrets and optionally PII.
 
@@ -348,38 +394,10 @@ def export_to(dest_path: str, redact_pii: bool = True) -> None:
   Raises:
     FileNotFoundError: If there is no active run file.
   """
-  handler = _active_handler
-  if not isinstance(handler, _RunFileHandler):
+  if not isinstance(_active_handler, _RunFileHandler):
     raise FileNotFoundError("No active log file to export.")
-
-  remaining = handler.snapshot_size()
-  sanitizer = redactor.sanitize_pii if redact_pii else redactor.sanitize_secrets
-
-  with (
-      open(handler.path, "rb") as src,
-      open(dest_path, "w", encoding="utf-8", newline="") as dest,
-  ):
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    pending = ""
-    while remaining > 0:
-      chunk = src.read(min(_EXPORT_CHUNK_BYTES, remaining))
-      if not chunk:
-        break
-      remaining -= len(chunk)
-      text = pending + decoder.decode(chunk, final=(remaining == 0))
-      lines = text.splitlines(keepends=True)
-      if lines and (
-          not lines[-1].endswith(("\n", "\r"))
-          or (remaining > 0 and lines[-1].endswith("\r"))
-      ):
-        pending = lines.pop()
-      else:
-        pending = ""
-      for line in lines:
-        dest.write(sanitizer(line))
-    tail = pending + decoder.decode(b"", final=True)
-    if tail:
-      dest.write(sanitizer(tail))
+  with open(dest_path, "w", encoding="utf-8", newline="") as dest:
+    export_to_stream(dest, redact_pii=redact_pii)
 
 
 def cleanup_local_data(
