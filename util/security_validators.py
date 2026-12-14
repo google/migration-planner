@@ -504,6 +504,36 @@ class AllowlistedSession(requests.Session):
       validate_transport_url(url, policy=self.cloud_host_policy)
     return super().send(request, **kwargs)
 
+  def resolve_redirects(
+      self,
+      resp: requests.Response,
+      req: requests.PreparedRequest,
+      stream: bool = False,
+      timeout: Any = None,
+      verify: Any = True,
+      cert: Any = None,
+      proxies: Any = None,
+      yield_requests: bool = False,
+      **adapter_kwargs: Any,
+  ) -> Any:
+    # requests invokes resolve_redirects(..., yield_requests=True) even when
+    # allow_redirects=False solely to populate Response._next. Returning empty
+    # avoids rejecting unfollowed redirects inside rebuild_auth(); any request
+    # actually dispatched is still validated by send().
+    if yield_requests:
+      return
+    yield from super().resolve_redirects(
+        resp,
+        req,
+        stream=stream,
+        timeout=timeout,
+        verify=verify,
+        cert=cert,
+        proxies=proxies,
+        yield_requests=False,
+        **adapter_kwargs,
+    )
+
   def rebuild_auth(
       self,
       prepared_request: requests.PreparedRequest,
