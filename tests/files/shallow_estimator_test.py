@@ -1583,6 +1583,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
       def __init__(self, **kwargs):
         self.session = test._FakeSession({"sites/root": graph_resp})
         test.graph_session = self.session
+        self.token_session = test._FakeSession({})
+        test.graph_token_session = self.token_session
 
       def __enter__(self):
         return self
@@ -1601,6 +1603,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
         self.apps = list(zip(kwargs["client_ids"], kwargs["client_secrets"]))
         self.session = test._FakeSession({"/_api/web": sp_resp})
         test.sp_session = self.session
+        self.token_session = test._FakeSession({})
+        test.sp_token_session = self.token_session
 
       def load_all_certificates(self, current_logger=None):
         return []
@@ -1643,6 +1647,28 @@ class ValidateCertificateAuthTest(unittest.TestCase):
     self.assertEqual(
         self.sp_session.requested,
         ["https://contoso.sharepoint.com/_api/web?$select=Title"],
+    )
+
+  def test_preflight_retry_policy_covers_both_sessions_of_each_manager(self):
+    from ui.files_shallow import shallow_ui_helpers
+
+    with mock.patch.object(
+        shallow_ui_helpers, "_apply_preflight_retry_policy"
+    ) as apply_policy:
+      ok, _ = self._run(
+          MockResponse(200, {"webUrl": "https://contoso.sharepoint.com"}),
+          MockResponse(200, {"Title": "Root"}),
+      )
+
+    self.assertTrue(ok)
+    self.assertEqual(
+        apply_policy.call_args_list,
+        [
+            mock.call(self.graph_session),
+            mock.call(self.graph_token_session),
+            mock.call(self.sp_session),
+            mock.call(self.sp_token_session),
+        ],
     )
 
   def test_certificate_token_failure_is_reported(self):

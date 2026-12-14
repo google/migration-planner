@@ -664,7 +664,7 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
           headers={"Location": "https://evil.com/steal"},
       )
 
-    manager.session.post = fake_post
+    manager.token_session.post = fake_post
 
     with self.assertRaises(ConnectionError) as ctx:
       manager.authenticate_all()
@@ -710,8 +710,8 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
       token_urls.append(url)
       return entra_fakes.token_response(jwt_token)
 
-    manager.session.get = fake_get
-    manager.session.post = fake_post
+    manager.token_session.get = fake_get
+    manager.token_session.post = fake_post
 
     manager.authenticate_all()
     self.assertEqual(manager.canonical_tenant_id, tid)
@@ -785,7 +785,7 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
           headers={"Location": "https://evil.com/steal"},
       )
 
-    manager.session.post = redirect_post
+    manager.token_session.post = redirect_post
     with self.assertRaises(ConnectionError):
       manager.ensure_domain_authenticated("contoso.sharepoint.com")
     self.assertIs(post_calls[0].get("allow_redirects"), False)
@@ -793,7 +793,7 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
 
     # Successful acquisition records canonical tid while keeping tenant_id for cert keys.
     sp_jwt = _make_jwt({"tid": tid, "roles": ["Sites.Read.All"]})
-    manager.session.post = lambda *a, **kw: entra_fakes.token_response(sp_jwt)
+    manager.token_session.post = lambda *a, **kw: entra_fakes.token_response(sp_jwt)
     slot = manager._acquire_token_for_domain(client_id, "Contoso.SharePoint.COM")  # pylint: disable=protected-access
     self.assertEqual(slot["domain"], "contoso.sharepoint.com")
     self.assertEqual(slot["tid"], tid)

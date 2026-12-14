@@ -64,7 +64,7 @@ class CertTokenManagerKeyTest(CertAuthTestBase):
       token_requests.append((url, dict(data), timeout, allow_redirects))
       return entra_fakes.token_response("sharepoint-token-value")
 
-    manager.session.post = _post
+    manager.token_session.post = _post
 
     self.assertEqual(manager.load_all_certificates(), [str(generated.pem_path)])
     loaded = manager._app_certs[CLIENT]

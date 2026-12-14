@@ -96,7 +96,7 @@ class MetadataEndpoint:
 
 
 def answer_metadata_requests(manager) -> MetadataEndpoint:
-  """Makes a token manager's session answer OpenID configuration requests."""
+  """Answers OpenID configuration requests sent through the token session."""
   endpoint = MetadataEndpoint(manager.tenant_id)
-  manager.session.get = endpoint.get
+  manager.token_session.get = endpoint.get
   return endpoint

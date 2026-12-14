@@ -365,7 +365,7 @@ class RedactorTest(unittest.TestCase):
     tm = TokenManager("tenant-1", ["client-1"], ["super-secret-val"], 1, 0, 1)
     entra_fakes.answer_metadata_requests(tm)
     with mock.patch.object(
-        tm.session,
+        tm.token_session,
         "post",
         side_effect=requests.exceptions.ConnectionError(
             "DNS lookup failed super-secret-val"
