@@ -1,0 +1,73 @@
+# Runs the full offline unit test suite on pull requests.
+# Uses only read-only token permissions, no secrets, and SHA-pinned actions.
+# Dependencies come from the hash-locked requirements.lock.
+
+name: Unit tests
+
+on:
+  pull_request:
+    branches: [main, test/refactoring-changes-consolidation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Offline unit tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.11', '3.12', '3.13']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Tk system dependency (Linux only)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk
+
+      - name: Install hash-locked dependencies into a fresh venv
+        run: |
+          python -m venv .venv
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            VENV_PY=".venv/Scripts/python.exe"
+          else
+            VENV_PY=".venv/bin/python"
+          fi
+          echo "VENV_PY=$VENV_PY" >> "$GITHUB_ENV"
+          "$VENV_PY" -m pip install --require-hashes -r requirements.lock
+
+      # Discovery picks up every *_test.py under tests/, including the files at
+      # the top level of tests/, so new test modules run without editing this
+      # workflow.
+      - name: Run unit tests (discovered)
+        run: |
+          "$VENV_PY" -m unittest discover -s tests -p '*_test.py' -t .
+
+      # The Exchange sanity suites use a different file name, so they are
+      # listed explicitly. Load tests are left out: they need a generated
+      # fixture that is not checked in.
+      - name: Run Exchange sanity suites
+        run: |
+          "$VENV_PY" -m unittest \
+            tests.eo_group_mailboxes.sanity_tests \
+            tests.eo_in_place_archives.sanity_tests \
+            tests.eo_shared_mail_boxes.sanity_tests
