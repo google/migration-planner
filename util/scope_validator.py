@@ -17,7 +17,9 @@
 import base64
 from dataclasses import dataclass, field
 import json
-from typing import Iterable, Sequence, Union
+from typing import Any, Iterable, Sequence, Union
+
+from util import identifiers
 
 
 TEARDOWN_REMINDER = (
@@ -81,8 +83,8 @@ class ScopeValidationResult:
   rbac_fallback_roles: list[str] = field(default_factory=list)
 
 
-def decode_jwt_roles(token: str) -> set[str]:
-  """Extracts the 'roles' claim from a JWT access token payload."""
+def decode_jwt_claims(token: str) -> dict[str, Any]:
+  """Decodes and returns the JSON payload claims of a JWT access token."""
   parts = token.split(".")
   if len(parts) < 2:
     raise ValueError("Access token is not a valid JWT.")
@@ -90,10 +92,30 @@ def decode_jwt_roles(token: str) -> set[str]:
   payload_part += "=" * (-len(payload_part) % 4)
   decoded_bytes = base64.urlsafe_b64decode(payload_part)
   payload = json.loads(decoded_bytes)
+  if not isinstance(payload, dict):
+    raise ValueError("JWT payload is not a JSON object.")
+  return payload
+
+
+def decode_jwt_roles(token: str) -> set[str]:
+  """Extracts the 'roles' claim from a JWT access token payload."""
+  payload = decode_jwt_claims(token)
   roles = payload.get("roles", [])
   if not isinstance(roles, list):
     return set()
   return {str(role) for role in roles}
+
+
+def decode_jwt_tenant_id(token: str) -> str | None:
+  """Extracts the canonical lowercase tenant GUID from a JWT's 'tid' claim."""
+  payload = decode_jwt_claims(token)
+  raw_tid = payload.get("tid")
+  if not isinstance(raw_tid, str):
+    return None
+  candidate = raw_tid.strip()
+  if not identifiers.is_guid(candidate):
+    return None
+  return candidate.lower()
 
 
 def validate_token_roles(

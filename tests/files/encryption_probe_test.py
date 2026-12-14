@@ -154,7 +154,7 @@ class CheckFileEncryptionStreamingTest(unittest.TestCase):
     # Verify streaming request parameters and exact Range header
     first_call = session.get.call_args_list[0]
     self.assertTrue(first_call.kwargs.get("stream"))
-    self.assertEqual(first_call.kwargs.get("timeout"), 60)
+    self.assertEqual(first_call.kwargs.get("timeout"), (10, 60))
     self.assertEqual(
         first_call.kwargs["headers"]["Range"], f"bytes=0-{MAX_PROBE_BYTES - 1}"
     )

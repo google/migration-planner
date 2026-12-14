@@ -29,11 +29,18 @@ from urllib import parse as urllib_parse
 import msal
 from msal import exceptions as msal_exceptions
 import requests
-from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from util import identifiers
 from util import redactor
+from util import security_validators
 from util.constants import AUTHORITY_URL_TEMPLATE, GRAPH_DEFAULT_SCOPE
-from util.scope_validator import ScopeSpec, ScopeValidationResult, decode_jwt_roles, validate_token_roles
+from util.scope_validator import (
+    ScopeSpec,
+    ScopeValidationResult,
+    decode_jwt_roles,
+    decode_jwt_tenant_id,
+    validate_token_roles,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -58,8 +65,7 @@ _MAX_ERROR_CAUSES_CHECKED = 5
 # Clock used for renewal cooldowns. Tests replace it to move time forward.
 _monotonic = time.monotonic
 
-_TOKEN_REQUEST_TIMEOUT_SECONDS = 30.0
-_TOKEN_CONNECT_TIMEOUT_SECONDS = 5.0
+_TOKEN_REQUEST_TIMEOUT = security_validators.DEFAULT_HTTP_TIMEOUT
 # Retries of one token or metadata request after a connection error or an
 # HTTP 500, 502 or 504 answer. Longer outages are covered by the renewal
 # cooldown, so a renewal holds its lock for a bounded time.
@@ -214,25 +220,7 @@ def _normalize_authority_tenant(tenant_id: Any) -> str:
 
 def _validate_authority_endpoint(url: str, allowed_host: str) -> None:
   """Checks that url targets allowed_host over HTTPS on the standard port."""
-  if not isinstance(url, str):
-    raise ValueError("Endpoint URL must be a string.")
-  parsed = urllib_parse.urlsplit(url)
-  hostname = (parsed.hostname or "").lower()
-  try:
-    port = parsed.port
-  except ValueError as error:
-    raise ValueError("Endpoint URL has an unsupported port.") from error
-  if (
-      parsed.scheme.lower() != "https"
-      or not allowed_host
-      or hostname != allowed_host
-      or parsed.username is not None
-      or parsed.password is not None
-      or port not in (None, 443)
-      or not parsed.path
-      or parsed.path == "/"
-  ):
-    raise ValueError(f"Endpoint URL is outside {allowed_host}.")
+  security_validators.validate_authority_url(url, allowed_host)
 
 
 class _SessionHttpClient:
@@ -264,10 +252,7 @@ class _SessionHttpClient:
     if kwargs.get("verify") is False:
       raise ValueError("Certificate verification must stay enabled.")
     if kwargs.get("timeout") is None:
-      kwargs["timeout"] = (
-          _TOKEN_CONNECT_TIMEOUT_SECONDS,
-          _TOKEN_REQUEST_TIMEOUT_SECONDS,
-      )
+      kwargs["timeout"] = _TOKEN_REQUEST_TIMEOUT
     kwargs["allow_redirects"] = False
     if params is not None:
       kwargs["params"] = params
@@ -298,6 +283,7 @@ class TokenManager:
   """Manages Microsoft Graph API tokens with rotation and concurrency logic."""
 
   tenant_id: str
+  canonical_tenant_id: str | None
   apps: list[tuple[str, str]]
   concurrency: int
   retries: int
@@ -329,6 +315,7 @@ class TokenManager:
   ) -> None:
     _silence_msal_logger()
     self.tenant_id = tenant_id
+    self.canonical_tenant_id = None
     self.apps = list(zip(client_ids, client_secrets))
     self._client_secrets = dict(self.apps)
     redactor.register_context(tenant_id=tenant_id)
@@ -348,7 +335,9 @@ class TokenManager:
     self.session = self._create_retry_session()
     self.token_session = self._create_token_session()
     # MSAL applications are created on first use, one per application ID.
-    self._msal_http_client = _SessionHttpClient(lambda: self.token_session)
+    self._msal_http_client = _SessionHttpClient(
+        lambda: self.token_session, allowed_host=self._authority_host()
+    )
     self._msal_applications = {}
     self._msal_lock = threading.Lock()
     self._closed = False
@@ -388,10 +377,45 @@ class TokenManager:
     """Automatic resource cleanup handler."""
     self.close()
 
+  def _authority_host(self) -> str:
+    """Returns the Entra authority host from the active single-cloud policy."""
+    policy = getattr(self.session, "cloud_host_policy", None)
+    if isinstance(policy, security_validators.CloudHostPolicy):
+      return policy.login_host
+    return _AUTHORITY_HOST
+
+  def _record_token_tenant_id(self, token: str) -> str | None:
+    """Extracts and validates the canonical tenant GUID from a JWT's tid claim."""
+    try:
+      tid = decode_jwt_tenant_id(token)
+    except Exception:  # pylint: disable=broad-except
+      return None
+    if not tid:
+      return None
+    stripped_tenant = (
+        self.tenant_id.strip() if isinstance(self.tenant_id, str) else ""
+    )
+    configured_guid = (
+        stripped_tenant.lower() if identifiers.is_guid(stripped_tenant) else None
+    )
+    expected_tid = self.canonical_tenant_id or configured_guid
+    if expected_tid and tid != expected_tid:
+      raise ValueError(
+          "Issued token tenant ID ('tid') does not match the authenticated tenant."
+      )
+    first_resolution = self.canonical_tenant_id is None
+    self.canonical_tenant_id = tid
+    redactor.register_context(tenant_id=tid)
+    if first_resolution and stripped_tenant.lower() != tid:
+      with self._msal_lock:
+        self._msal_applications.clear()
+    return tid
+
   def _create_retry_session(self) -> requests.Session:
-    """Creates an encapsulated requests session with resilient retry logic."""
-    session = requests.Session()
-    session.adapters.pop("http://", None)
+    """Creates an encapsulated requests session with host allowlist and retry logic."""
+    session = security_validators.AllowlistedSession(
+        default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+    )
     retries = Retry(
         total=self.retries,
         backoff_factor=self.backoff,
@@ -399,10 +423,12 @@ class TokenManager:
         allowed_methods=["GET", "POST"],
     )
     total_pool_size = len(self.apps) * self.concurrency * 2 + 100
-    adapter = HTTPAdapter(
+    adapter = security_validators.AllowlistedHTTPAdapter(
         max_retries=retries,
         pool_connections=total_pool_size,
         pool_maxsize=total_pool_size,
+        policy=session.cloud_host_policy,
+        default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
     )
     session.mount("https://", adapter)
 
@@ -411,14 +437,17 @@ class TokenManager:
   def _create_token_session(self) -> requests.Session:
     """Creates the session for Microsoft Entra ID token and metadata requests.
 
-    A request is retried at most _TOKEN_REQUEST_RETRIES times (and never more
-    often than self.retries), without waiting for a Retry-After delay, so a
-    renewal holds its lock for a bounded time. The last HTTP error answer is
-    returned instead of raised, so its status and Retry-After header reach the
-    renewal cooldown.
+    It applies the same cloud host allowlist and default timeouts as the data
+    session. A request is retried at most _TOKEN_REQUEST_RETRIES times (and
+    never more often than self.retries), without waiting for a Retry-After
+    delay, so a renewal holds its lock for a bounded time. The last HTTP error
+    answer is returned instead of raised, so its status and Retry-After header
+    reach the renewal cooldown.
     """
-    session = requests.Session()
-    session.adapters.pop("http://", None)
+    session = security_validators.AllowlistedSession(
+        policy=self.session.cloud_host_policy,
+        default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+    )
     retries = Retry(
         total=max(0, min(self.retries, _TOKEN_REQUEST_RETRIES)),
         backoff_factor=_TOKEN_REQUEST_BACKOFF_FACTOR,
@@ -430,10 +459,12 @@ class TokenManager:
         raise_on_status=False,
     )
     pool_size = len(self.apps) + 10
-    adapter = HTTPAdapter(
+    adapter = security_validators.AllowlistedHTTPAdapter(
         max_retries=retries,
         pool_connections=pool_size,
         pool_maxsize=pool_size,
+        policy=session.cloud_host_policy,
+        default_timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
     )
     session.mount("https://", adapter)
     return session
@@ -443,10 +474,13 @@ class TokenManager:
     return self._client_secrets[client_id]
 
   def _authority_url(self) -> str:
-    """Returns the Microsoft Entra ID authority URL for the configured tenant."""
-    return AUTHORITY_URL_TEMPLATE.format(
-        _normalize_authority_tenant(self.tenant_id)
-    )
+    """Returns the Microsoft Entra ID authority URL using canonical tid when known."""
+    configured_segment = _normalize_authority_tenant(self.tenant_id)
+    tenant_segment = self.canonical_tenant_id or configured_segment
+    host = self._authority_host()
+    if host != _AUTHORITY_HOST:
+      return f"https://{host}/{tenant_segment}"
+    return AUTHORITY_URL_TEMPLATE.format(tenant_segment)
 
   def _clear_error_responses_for_client_locked(self, client_id: str) -> None:
     """Drops cached error responses for every scope of client_id; caller holds _msal_lock."""
@@ -478,7 +512,7 @@ class TokenManager:
         azure_region=False,
     )
     _validate_authority_endpoint(
-        created.authority.token_endpoint, _AUTHORITY_HOST
+        created.authority.token_endpoint, self._authority_host()
     )
     with self._msal_lock:
       application = self._msal_applications.get(client_id)
@@ -611,6 +645,7 @@ class TokenManager:
         token_response = self._request_token(client_id, GRAPH_DEFAULT_SCOPE)
         token = token_response["access_token"]
         redactor.register_secret(token)
+        canonical_tid = self._record_token_tenant_id(token)
         expires_in = token_response.get("expires_in", 3599)
 
         token_data = {
@@ -619,6 +654,8 @@ class TokenManager:
             "client_id": client_id,
             # Critical: "client_secret" stripped to prevent exposure.
         }
+        if canonical_tid:
+          token_data["tid"] = canonical_tid
 
         strict_check = bool(required_scopes or allowed_scopes is not None)
         validation_result: ScopeValidationResult | None = None
@@ -873,12 +910,16 @@ class TokenManager:
 
       new_token = token_response["access_token"]
       redactor.register_secret(new_token)
+      canonical_tid = self._record_token_tenant_id(new_token)
       expires_in = token_response.get("expires_in", 3599)
       # Both fields are stored in one call so readers see a matching pair.
-      token_data.update(
-          token=new_token,
-          expires_at=time.time() + int(expires_in) - 900,
-      )
+      updates: dict[str, Any] = {
+          "token": new_token,
+          "expires_at": time.time() + int(expires_in) - 900,
+      }
+      if canonical_tid:
+        updates["tid"] = canonical_tid
+      token_data.update(**updates)
       self._record_renewal_outcome(token_data, None)
       return True
     except Exception as error:

@@ -30,6 +30,7 @@ from ui.files_shallow import shallow_ui_helpers
 from util import auth_manager
 from util import constants
 from util import redactor
+from util import security_validators
 from util.files_shallow import cert_token_manager
 
 TENANT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -115,9 +116,9 @@ class GraphTokenRequestTest(unittest.TestCase):
     self.assertEqual(request["data"]["grant_type"], "client_credentials")
     self.assertEqual(request["data"]["scope"], constants.GRAPH_DEFAULT_SCOPE)
     self.assertNotIn("Authorization", request["headers"])
-    self.assertEqual(request["timeout"], (5.0, 30.0))
+    self.assertEqual(request["timeout"], (10, 30))
     self.assertFalse(request["allow_redirects"])
-    self.assertEqual(entra.metadata_requests[0]["timeout"], (5.0, 30.0))
+    self.assertEqual(entra.metadata_requests[0]["timeout"], (10, 30))
     self.assertFalse(entra.metadata_requests[0]["allow_redirects"])
     self.assertNotIn("http://", self.manager.session.adapters)
     self.assertEqual(self.manager.tokens[0]["token"], "token-1")
@@ -560,6 +561,24 @@ class TokenSessionTest(unittest.TestCase):
     )
     self.assertNotIn("http://", manager.token_session.adapters)
 
+  def test_token_session_applies_the_data_session_host_allowlist(self):
+    manager = self._manager(retries=1)
+
+    with self.assertRaises(security_validators.DisallowedHostError):
+      manager.token_session.get("https://token.example.com/oauth2/token")
+
+    self.assertIsInstance(
+        manager.token_session, security_validators.AllowlistedSession
+    )
+    self.assertIsInstance(
+        manager.token_session.get_adapter(TOKEN_URL),
+        security_validators.AllowlistedHTTPAdapter,
+    )
+    self.assertIs(
+        manager.token_session.cloud_host_policy,
+        manager.session.cloud_host_policy,
+    )
+
   def test_token_session_never_retries_more_than_configured(self):
     for retries, expected in ((0, 0), (1, 1), (5, 2)):
       with self.subTest(retries=retries):
@@ -636,7 +655,7 @@ class SessionHttpClientTest(unittest.TestCase):
         "https://example.test/token",
         headers=None,
         data={"k": "v"},
-        timeout=(5.0, 30.0),
+        timeout=(10, 30),
         allow_redirects=False,
     )
     self.assertIs(client.last_response(), sessions[2].post.return_value)
