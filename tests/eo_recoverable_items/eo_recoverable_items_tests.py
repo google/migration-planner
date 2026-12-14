@@ -554,15 +554,18 @@ class TestRecoverableItemsCsv(unittest.TestCase):
         monitor.get_stats.return_value = (0.0, 0.0, 0.0, 0.0)
         self.tool.calculate_migration_batches = lambda df: (df.assign(**{"Suggested Batch": "Batch 1"}), [], 0.0, [])
 
-        cwd = os.getcwd()
-        os.chdir(self.tmp.name)
-        try:
-            with patch("ui.exchange_online_ui.time.sleep"):
-                self.tool._generate_final_report(self.config, rows, [], [], stats, monitor, time.time())
-            report = glob.glob(os.path.join("outputs", "*", "user_report_*.csv"))[0]
-            return pd.read_csv(report)
-        finally:
-            os.chdir(cwd)
+        out_dir = os.path.join(self.tmp.name, "outputs", "run")
+        os.makedirs(out_dir, exist_ok=True)
+        with (
+            patch("ui.exchange_online_ui.time.sleep"),
+            patch(
+                "ui.exchange_online_ui.local_storage.get_outputs_dir",
+                return_value=out_dir,
+            ),
+        ):
+            self.tool._generate_final_report(self.config, rows, [], [], stats, monitor, time.time())
+        report = glob.glob(os.path.join(out_dir, "user_report_*.csv"))[0]
+        return pd.read_csv(report)
 
     def test_report_has_recoverable_items_count_column(self):
         df = self._export(True, {"Deletions": 1, "Purges": 2, "DiscoveryHolds": 3, "Versions": 4})

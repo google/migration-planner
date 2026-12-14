@@ -91,8 +91,8 @@ class TestUrlInvoker(unittest.TestCase):
 
         errors = [line for line in self.logs if line.startswith("Error encountered in batch response")]
         self.assertEqual(len(errors), 2)
-        self.assertTrue(any("[404]" in line and "URL: users/u0/messages" in line for line in errors))
-        self.assertTrue(any("[400]" in line and "Non-standard error body" in line and "URL: users/u1/messages" in line for line in errors))
+        self.assertTrue(any("status=404" in line and "ErrorItemNotFound" in line and "URL: users/u0/messages" in line for line in errors))
+        self.assertTrue(any("status=400" in line and "URL: users/u1/messages" in line for line in errors))
 
     def test_missing_response_item_is_logged(self):
         self.session.post.side_effect = [batch_http_response([{"id": "1", "status": 200, "body": {"@odata.count": 1}}])]
