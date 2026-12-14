@@ -19,6 +19,7 @@ from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
 from util import dependency_guard
 from util import provenance
 from util import run_logger
+from util import security_validators
 import json
 import pandas as pd
 import math
@@ -132,10 +133,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.parallel_batches = ctk.IntVar(value=5)
 
   def _is_valid_email(self, val):
-    return bool(re.match(r'^[^@]+@[^@]+\.[^@]+$', val))
+    return isinstance(val, str) and bool(
+        re.fullmatch(r'[^@\s:/\\?]+@[^@\s:/\\?#]+\.[^@\s:/\\?#]+', val)
+    )
 
   def _is_valid_url(self, val):
-    return val.startswith("http://") or val.startswith("https://")
+    try:
+      security_validators.validate_sharepoint_url(val)
+      return True
+    except ValueError:
+      return False
 
   # ==========================
   # VIEW: CONFIGURATION

@@ -122,8 +122,8 @@ class _FakeGraphSession:
     }
     return response
 
-  def get(self, url, headers=None, timeout=None):
-    del url, timeout
+  def get(self, url, headers=None, timeout=None, allow_redirects=None):
+    del url, timeout, allow_redirects
     if not self._record(headers):
       return mock.Mock(status_code=401, text="Unauthorized", headers={})
     return mock.Mock(status_code=200, text="{}", headers={})
@@ -157,8 +157,8 @@ class _FakeAsyncGraphSession:
     self.all_initial_sent = threading.Event()
     self._initial_sends_expected = initial_sends_expected
 
-  def get(self, url, headers=None, timeout=None):
-    del url, timeout
+  def get(self, url, headers=None, timeout=None, allow_redirects=None):
+    del url, timeout, allow_redirects
     token = headers["Authorization"].removeprefix("Bearer ")
     self.sent_tokens.append(token)
     if self.sent_tokens.count(INITIAL_TOKEN) == self._initial_sends_expected:
