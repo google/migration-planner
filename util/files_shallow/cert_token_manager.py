@@ -27,6 +27,7 @@ from util import redactor
 from util import security_validators
 from util.auth_manager import TokenManager, hold_lock_unless_stopped
 from util.constants import THROTTLING_STATUS_CODES
+from util.scope_validator import PermissionsNotConfirmedError
 from util.scope_validator import validate_sharepoint_token_roles
 
 logger = logging.getLogger(__name__)
@@ -257,10 +258,7 @@ class CertTokenManager(TokenManager):
         )
         if flagged and confirm_overprivileged is not None:
           if not confirm_overprivileged(client_id, flagged):
-            raise ValueError(
-                f"Scan cancelled by user due to elevated SharePoint permissions "
-                f"on App {client_id[:5]}: {', '.join(sorted(flagged))}"
-            )
+            raise PermissionsNotConfirmedError(client_id, flagged)
         for _ in range(self.concurrency):
           domain_queue.put(token_data)
       self._domain_queues[sharepoint_domain] = domain_queue

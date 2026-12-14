@@ -59,6 +59,18 @@ SHAREPOINT_OVERPRIVILEGED_ROLES: frozenset[str] = frozenset({
 })
 
 
+class PermissionsNotConfirmedError(ValueError):
+  """The user chose not to continue with an app's extra permissions."""
+
+  def __init__(self, client_id: str, roles: Iterable[str]) -> None:
+    self.client_id = client_id
+    self.roles = frozenset(roles)
+    super().__init__(
+        f"Scan cancelled: App {str(client_id)[:5]}... has extra permissions "
+        f"({', '.join(sorted(self.roles))})"
+    )
+
+
 @dataclass(frozen=True)
 class ScopeRequirement:
   """Represents a required API role with optional higher-privilege alternatives."""

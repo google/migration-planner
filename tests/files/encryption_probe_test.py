@@ -572,15 +572,18 @@ class EncryptedScanConsentUiTest(unittest.TestCase):
   def test_live_scan_auth_does_not_require_files_read_all(self):
     # Tenant-wide scans need Sites.Read.All; CSV-scoped scans prefer the
     # narrower Sites.Selected. Neither requires or allows Files.Read.All.
+    # A CSV path left over from an earlier run does not narrow a tenant scan.
     cases = (
-        (None, ["Sites.Read.All"]),
+        ("tenant", None, ["Sites.Read.All"]),
+        ("tenant", "entities.csv", ["Sites.Read.All"]),
         (
+            "csv",
             "entities.csv",
             [ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))],
         ),
     )
-    for csv_path, expected_scopes in cases:
-      with self.subTest(csv_path=csv_path):
+    for user_source, csv_path, expected_scopes in cases:
+      with self.subTest(user_source=user_source, csv_path=csv_path):
         tool = self._make_dummy_tool(shallow_scan=False, scan_encrypted_files=True)
         del tool.execute_migration_scan
         tool.log_msg = mock.MagicMock()
@@ -594,6 +597,7 @@ class EncryptedScanConsentUiTest(unittest.TestCase):
         fake_factory.get_manager.return_value = fake_manager
         config = mock.MagicMock()
         config.csv_path = csv_path
+        config.user_source = user_source
 
         with mock.patch.object(files_ui, "ResourceMonitor"), \
              mock.patch.object(files_ui, "EstimatorFactory", return_value=fake_factory):
