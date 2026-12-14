@@ -1,10 +1,13 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta
+import functools
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
+
+import requests
 
 from estimators.estimator import Estimator
 from util.connectors import UrlInvoker
@@ -12,6 +15,7 @@ from util.utils import ScanConfig, Bucket, FileSizeDistribution, LargeResource, 
 from util.enums import FailureType, ResourceType
 from util.thread_safe_ds import ThreadSafeMap, ThreadSafeSortedSet, AtomicInt
 from util import file_encryption_detector
+from util import security_validators
 from util.constants import ENCRYPTED_FILE_ETA_MULTIPLIER
 
 import traceback
@@ -19,6 +23,8 @@ import json
 
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
+MAX_PROBE_BYTES = 10240  # Hard 10 KB cap for in-memory RMS/MIP header inspection
+PROBE_CHUNK_SIZE = 4096
 
 class FolderNode:
     __slots__ = (
@@ -62,6 +68,8 @@ class FileEstimator(Estimator):
         self.tree_executor = ThreadPoolExecutor(max_workers=self.config.concurrency)
         self.progress_update_callback = progress_update_callback
         self.condition = threading.Condition()
+        self.encryption_metrics_lock = threading.Lock()
+        self._range_ignored_logged = False
 
     def get_resource_type(self) -> str:
         return "FILES"
@@ -780,10 +788,13 @@ class FileEstimator(Estimator):
                     max_attempts = self.config.retries + 1
                     while attempts < max_attempts and not self.is_hard_stop_requested():
                         try:
-                            r = session.get(url, headers=headers, timeout=180)
+                            r = session.get(url, headers=headers, timeout=(10, 180))
                             if r.status_code != 200:
                                 raise Exception(f"Error in fetching site : {r.status_code}")
                             d = r.json()
+                            break
+                        except security_validators.DisallowedHostError as e:
+                            self._log_and_fail("Error in fetching site", e, failures)
                             break
                         except Exception as e:
                             attempts += 1
@@ -1163,7 +1174,7 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=180)
+                        r = session.get(url, headers=headers, timeout=(10, 180))
                         if r.status_code != 200:
                             try:
                                 detail = r.json().get("error", {}).get("message", "")
@@ -1177,6 +1188,10 @@ class FileEstimator(Estimator):
                             })
                             break
                         d = r.json()
+                        break
+                    except security_validators.DisallowedHostError as e:
+                        fetch_error = "license API request blocked by host allowlist"
+                        self._log_and_fail("Error in fetching licenses", e, failures)
                         break
                     except Exception as e:
                         attempts += 1
@@ -1384,6 +1399,44 @@ class FileEstimator(Estimator):
             self._log_and_fail("Error in _get_drives", e, failures)
             return 0, 0
 
+    def _log_range_ignored_once(self) -> None:
+        """Logs a single non-PII warning per scan if a 200 OK response exceeded MAX_PROBE_BYTES."""
+        with self.encryption_metrics_lock:
+            if getattr(self, "_range_ignored_logged", False):
+                return
+            self._range_ignored_logged = True
+        if self.logger:
+            self.logger(
+                "Warning: Server returned HTTP 200 (ignoring Range header) for a file larger "
+                f"than {MAX_PROBE_BYTES} bytes during encrypted-file scanning; "
+                f"response stream was truncated at {MAX_PROBE_BYTES} bytes."
+            )
+
+    def _log_encryption_check_skipped(self, drive_id: str, item_id: str, reason: str) -> None:
+        """Logs a structured warning when a file's encryption check is skipped.
+
+        The message carries only opaque Graph IDs and a short reason (an HTTP
+        status or an exception class name), so tokens, URLs and response bodies
+        stay out of the logs.
+        """
+        if self.logger:
+            self.logger(
+                "[WARNING] Encryption check skipped "
+                f"(drive_id={drive_id}, item_id={item_id}, reason={reason})"
+            )
+
+    def _log_encryption_task_exception(self, drive_id: str, item_id: str, future: Future) -> None:
+        """Done-callback that logs an exception raised by an encryption check task.
+
+        Encryption checks are submitted without keeping their futures, so this
+        keeps exceptions outside the handled request exceptions visible.
+        """
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            self._log_encryption_check_skipped(drive_id, item_id, type(exc).__name__)
+
     def _check_file_encryption(
         self,
         drive_id: str,
@@ -1405,28 +1458,58 @@ class FileEstimator(Estimator):
             session = self.url_invoker.token_manager.get_session()
             headers = {
                 "Authorization": f"Bearer {token}",
-                "Range": "bytes=0-10239" # 10 KB
+                "Range": f"bytes=0-{MAX_PROBE_BYTES - 1}",  # 10 KB
             }
             
             try:
-                r = session.get(url, headers=headers, timeout=60)
-                if r.status_code in [200, 206]: # 206 Partial Content
-                    content = r.content
-                    status = file_encryption_detector.detect_encryption(content)
-                    if file_encryption_detector.is_encrypted(status):
-                        with self.encryption_metrics_lock:
-                            self.drive_id_to_encrypted_file_count[drive_id] = self.drive_id_to_encrypted_file_count.get(drive_id, 0) + 1
-                            self.drive_id_to_encrypted_file_size[drive_id] = self.drive_id_to_encrypted_file_size.get(drive_id, 0) + file_size
-                        
-                        drive_discovery_progress_metrics.increment("encryptedFileCount")
-                else:
-                    # Log error if needed
-                    pass
+                with session.get(url, headers=headers, timeout=(10, 60), stream=True) as r:
+                    if r.status_code in (200, 206):  # 206 Partial Content
+                        buf = bytearray()
+                        truncated = False
+                        for chunk in r.iter_content(chunk_size=PROBE_CHUNK_SIZE):
+                            if self.is_hard_stop_requested():
+                                return
+                            if not chunk:
+                                continue
+                            remaining = MAX_PROBE_BYTES - len(buf)
+                            if len(chunk) > remaining:
+                                buf.extend(chunk[:remaining])
+                                truncated = True
+                                break
+                            buf.extend(chunk)
+                            if len(buf) >= MAX_PROBE_BYTES:
+                                resp_headers = getattr(r, "headers", None)
+                                content_length = resp_headers.get("Content-Length") if resp_headers else None
+                                try:
+                                    server_len = int(content_length) if content_length is not None else 0
+                                except (ValueError, TypeError):
+                                    server_len = 0
+                                if r.status_code == 200 and (file_size > MAX_PROBE_BYTES or server_len > MAX_PROBE_BYTES):
+                                    truncated = True
+                                break
+
+                        if truncated and r.status_code == 200:
+                            self._log_range_ignored_once()
+
+                        content = bytes(buf)
+                        status = file_encryption_detector.detect_encryption(content)
+                        del content, buf
+                        if file_encryption_detector.is_encrypted(status):
+                            with self.encryption_metrics_lock:
+                                self.drive_id_to_encrypted_file_count[drive_id] = self.drive_id_to_encrypted_file_count.get(drive_id, 0) + 1
+                                self.drive_id_to_encrypted_file_size[drive_id] = self.drive_id_to_encrypted_file_size.get(drive_id, 0) + file_size
+                            
+                            drive_discovery_progress_metrics.increment("encryptedFileCount")
+                    elif r.status_code != 416:
+                        # 416 means the requested byte range starts beyond the end
+                        # of the file (for example, an empty file), so there is
+                        # nothing to inspect.
+                        self._log_encryption_check_skipped(drive_id, item_id, f"HTTP {r.status_code}")
             finally:
                 self.url_invoker.token_manager.return_token_slot(token_data)
 
             self.processed_encryption_count.increment()
-            if self.processed_encryption_count.get_value() % 10 == 0:
+            if self.processed_encryption_count.get_value() % 10 == 0 and self.progress_update_callback:
                 self.progress_update_callback(
                     "drive_discovery",
                     count=completed_drives.get_value(),
@@ -1434,9 +1517,11 @@ class FileEstimator(Estimator):
                     **drive_discovery_progress_metrics.get_all()
                 )
 
-        except Exception as e:
-            # Log exception
-            pass
+        except requests.RequestException as exc:
+            # Only the exception class is logged: Graph redirects content
+            # downloads to pre-authenticated URLs, and exception text can
+            # include them.
+            self._log_encryption_check_skipped(drive_id, item_id, type(exc).__name__)
 
     def _fetch_file_versions_size(
         self,
@@ -1567,6 +1652,7 @@ class FileEstimator(Estimator):
             self.drive_id_to_encrypted_file_count = {}
         self.version_size_lock = threading.Lock()
         self.encryption_metrics_lock = threading.Lock()
+        self._range_ignored_logged = False
         self.tree_lock = threading.Lock()
         self.versions_executor = None
         self.encryption_executor = None
@@ -1674,7 +1760,10 @@ class FileEstimator(Estimator):
                             self.versions_executor.submit(self._fetch_file_versions_size, drive_id, res_id, failures, drive_discovery_progress_metrics, completed_drives, total_drives)
 
                         if self.config.scan_encrypted_files and self.encryption_executor:
-                            self.encryption_executor.submit(self._check_file_encryption, drive_id, res_id, file_size, failures, drive_discovery_progress_metrics, completed_drives, total_drives)
+                            encryption_future = self.encryption_executor.submit(self._check_file_encryption, drive_id, res_id, file_size, failures, drive_discovery_progress_metrics, completed_drives, total_drives)
+                            encryption_future.add_done_callback(
+                                functools.partial(self._log_encryption_task_exception, drive_id, res_id)
+                            )
 
                     elif "remoteItem" in curr_response:
                         drive_discovery_progress_metrics.increment("shortcutCount")
@@ -2233,6 +2322,7 @@ class FileEstimator(Estimator):
 
     def _get_sites_for_users(self, email_ids: List[str], site_discovery_progress_metrics: Dict[str, Any]) -> Dict[str, str]:
         from concurrent.futures import as_completed
+        import urllib.parse
         
         mail_to_top_level_site = {}
         token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
@@ -2242,19 +2332,22 @@ class FileEstimator(Estimator):
         
         def fetch_drives_ids(email):
             try:
-                url = f"{GRAPH_BASE_URL}/users/{email}/drives?$select=sharePointIds"
+                encoded_email = urllib.parse.quote(str(email).strip(), safe="")
+                url = f"{GRAPH_BASE_URL}/users/{encoded_email}/drives?$select=sharePointIds"
                 
                 attempts = 0
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=60)
+                        r = session.get(url, headers=headers, timeout=(10, 60))
                         if r.status_code == 200:
                             return email, r.json()
                         elif r.status_code == 404:
                             return email, None
                         else:
                             raise Exception(f"Graph API returned status {r.status_code}")
+                    except security_validators.DisallowedHostError:
+                        break
                     except Exception as e:
                         attempts += 1
                         if attempts == max_attempts:
@@ -2309,8 +2402,12 @@ class FileEstimator(Estimator):
         
         def fetch_site_id(site_url):
             try:
-                parsed = urllib.parse.urlparse(site_url)
-                hostname = parsed.netloc
+                validated_url = security_validators.validate_sharepoint_url(
+                    site_url,
+                    policy=getattr(session, "cloud_host_policy", None),
+                )
+                parsed = urllib.parse.urlparse(validated_url)
+                hostname = (parsed.hostname or "").lower()
                 path = parsed.path
                 if path.endswith("/"):
                     path = path[:-1]
@@ -2321,13 +2418,15 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=60)
+                        r = session.get(url, headers=headers, timeout=(10, 60))
                         if r.status_code == 200:
                             return site_url, r.json()
                         elif r.status_code == 404:
                             return site_url, None
                         else:
                             raise Exception(f"Graph API returned status {r.status_code}")
+                    except security_validators.DisallowedHostError:
+                        break
                     except Exception as e:
                         attempts += 1
                         if attempts == max_attempts:
