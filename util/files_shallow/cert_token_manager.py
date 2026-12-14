@@ -24,6 +24,7 @@ import requests
 
 from core import cert_auth
 from util import redactor
+from util import security_validators
 from util.auth_manager import TokenManager
 from util.constants import THROTTLING_STATUS_CODES
 from util.scope_validator import validate_sharepoint_token_roles
@@ -129,6 +130,12 @@ class CertTokenManager(TokenManager):
         "thumbprint": loaded.info.sha1_thumbprint,
     }
 
+  def _validate_domain(self, sharepoint_domain: str) -> str:
+    policy = getattr(self.session, "cloud_host_policy", None)
+    return security_validators.validate_sharepoint_domain(
+        sharepoint_domain, policy=policy
+    )
+
   def _acquire_token_for_domain(
       self,
       client_id: str,
@@ -136,12 +143,14 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
   ) -> Dict[str, Any]:
     """Acquires an OAuth2 access token for a specific SharePoint domain."""
+    sharepoint_domain = self._validate_domain(sharepoint_domain)
     scope = f"https://{sharepoint_domain}/.default"
 
     try:
       token_resp = self._request_token(client_id, scope)
       access_token = token_resp["access_token"]
       redactor.register_secret(access_token)
+      canonical_tid = self._record_token_tenant_id(access_token)
       redactor.register_context(sites=[f"https://{sharepoint_domain}"])
       expires_in = int(token_resp.get("expires_in", 3599))
 
@@ -180,7 +189,7 @@ class CertTokenManager(TokenManager):
             decode_err,
         )
 
-      return {
+      token_slot: Dict[str, Any] = {
           "token": access_token,
           "expires_at": time.time() + expires_in - 600,
           "client_id": client_id,
@@ -189,6 +198,9 @@ class CertTokenManager(TokenManager):
           "unexpected_roles": unexpected_roles,
           "high_privilege_roles": high_privilege_roles,
       }
+      if canonical_tid:
+        token_slot["tid"] = canonical_tid
+      return token_slot
     except requests.exceptions.RequestException as error:
       error_detail = ""
       status_code = None
@@ -230,6 +242,7 @@ class CertTokenManager(TokenManager):
           "Missing credentials: Tenant ID, Client ID, and Client Secret"
           " are required."
       )
+    sharepoint_domain = self._validate_domain(sharepoint_domain)
     with self._lock:
       if sharepoint_domain in self._domain_queues:
         return
@@ -262,6 +275,7 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
   ) -> Dict[str, Any]:
     """Checks out a valid token slot for the given SharePoint domain."""
+    sharepoint_domain = self._validate_domain(sharepoint_domain)
     if sharepoint_domain not in self._domain_queues:
       self.ensure_domain_authenticated(sharepoint_domain, current_logger)
 
@@ -305,8 +319,13 @@ class CertTokenManager(TokenManager):
       self, sharepoint_domain: str, token_data: Dict[str, Any]
   ) -> None:
     """Returns a checked-out token slot back to the domain pool."""
-    if sharepoint_domain in self._domain_queues:
-      self._domain_queues[sharepoint_domain].put(token_data)
+    normalized = (
+        sharepoint_domain.strip().lower()
+        if isinstance(sharepoint_domain, str)
+        else sharepoint_domain
+    )
+    if normalized in self._domain_queues:
+      self._domain_queues[normalized].put(token_data)
 
   def refresh_token_data(
       self,
