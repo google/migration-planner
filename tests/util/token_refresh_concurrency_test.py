@@ -184,17 +184,25 @@ class _WaiterCountingLock:
     self._waiters_changed = threading.Condition()
     self._waiters = 0
 
-  def __enter__(self) -> "_WaiterCountingLock":
+  def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
     with self._waiters_changed:
       self._waiters += 1
       self._waiters_changed.notify_all()
-    self._lock.acquire()
-    with self._waiters_changed:
-      self._waiters -= 1
+    try:
+      return self._lock.acquire(blocking, timeout)
+    finally:
+      with self._waiters_changed:
+        self._waiters -= 1
+
+  def release(self) -> None:
+    self._lock.release()
+
+  def __enter__(self) -> "_WaiterCountingLock":
+    self.acquire()
     return self
 
   def __exit__(self, *exc_info) -> None:
-    self._lock.release()
+    self.release()
 
   def wait_for_waiters(self, count: int) -> bool:
     """Blocks until count threads are waiting; False after the timeout."""
@@ -246,6 +254,49 @@ def _run_workers(worker, count: int = WORKER_COUNT):
     thread.join(timeout=max(0.0, deadline - time.monotonic()))
   unfinished = [thread for thread in threads if thread.is_alive()]
   return results, raised, unfinished
+
+
+class _FakeClock:
+  """Monotonic clock that moves only when advanced."""
+
+  def __init__(self, start: float = 1000.0) -> None:
+    self._lock = threading.Lock()
+    self._now = start
+
+  def __call__(self) -> float:
+    with self._lock:
+      return self._now
+
+  def advance(self, seconds: float) -> None:
+    """Moves the clock forward; it has the same signature as time.sleep."""
+    with self._lock:
+      self._now += max(0.0, seconds)
+
+
+def _install_fake_clock(test_case: unittest.TestCase) -> _FakeClock:
+  """Replaces the clock that renewal cooldowns use for one test."""
+  clock = _FakeClock()
+  patcher = mock.patch.object(auth_manager, "_monotonic", clock)
+  patcher.start()
+  test_case.addCleanup(patcher.stop)
+  return clock
+
+
+def _response_with_retry_after(value: str) -> requests.Response:
+  response = requests.Response()
+  response.status_code = 429
+  response.headers["Retry-After"] = value
+  return response
+
+
+def _start_thread(target) -> tuple[threading.Thread, list]:
+  """Runs target on a daemon thread and collects its return value."""
+  results = []
+  thread = threading.Thread(
+      target=lambda: results.append(target()), daemon=True
+  )
+  thread.start()
+  return thread, results
 
 
 class _CoordinatedRefreshTestCase(unittest.TestCase):
@@ -351,6 +402,7 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     self._assert_logs_hold_no_credentials()
 
   def test_renewal_not_granted_keeps_slot_and_releases_lock(self):
+    clock = _install_fake_clock(self)
     self.endpoint.accepting = False
     original_expiry = self.token_data["expires_at"]
 
@@ -369,7 +421,9 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     self.assertTrue(self.logs)
     self._assert_logs_hold_no_credentials()
 
-    # The lock is available again, so the next renewal goes through.
+    # The lock is available again, so once any renewal cooldown has passed
+    # the next renewal goes through.
+    clock.advance(auth_manager._RENEWAL_COOLDOWN_MAX_SECONDS)  # pylint: disable=protected-access
     self.endpoint.accepting = True
     self.assertTrue(
         self.manager.refresh_token_data(
@@ -503,6 +557,327 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     self.assertEqual(self.endpoint.peak_in_flight, 1)
 
 
+class TokenManagerRenewalCooldownTest(_CoordinatedRefreshTestCase):
+
+  def setUp(self):
+    super().setUp()
+    self.clock = _install_fake_clock(self)
+
+  def _refresh(self) -> bool:
+    return self.manager.refresh_token_data(
+        self.token_data, self._log, presented_token=INITIAL_TOKEN
+    )
+
+  def test_single_request_that_issued_no_token_starts_no_cooldown(self):
+    self.endpoint.accepting = False
+
+    renewed = self._refresh()
+
+    self.assertFalse(renewed)
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 0.0)
+
+  def test_cooldown_starts_after_two_requests_issue_no_token(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+
+    renewed = self._refresh()
+
+    self.assertFalse(renewed)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(
+        self.manager.renewal_retry_delay(self.token_data),
+        auth_manager._RENEWAL_COOLDOWN_BASE_SECONDS,  # pylint: disable=protected-access
+    )
+    self._assert_logs_hold_no_credentials()
+
+  def test_cooldown_doubles_with_each_failure_up_to_the_maximum(self):
+    self.endpoint.accepting = False
+    delays = []
+
+    for _ in range(8):
+      self._refresh()
+      delay = self.manager.renewal_retry_delay(self.token_data)
+      delays.append(delay)
+      self.clock.advance(delay)
+
+    self.assertEqual(delays, [0.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0])
+    self.assertEqual(self.endpoint.request_count, 8)
+
+  def test_token_issued_after_cooldown_clears_it(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+    self.clock.advance(self.manager.renewal_retry_delay(self.token_data))
+    self.endpoint.accepting = True
+
+    renewed = self._refresh()
+
+    self.assertTrue(renewed)
+    self.assertEqual(self.token_data["token"], f"{RENEWED_TOKEN_PREFIX}3")
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 0.0)
+    # The failure count starts again, so one more failure starts no cooldown.
+    self.endpoint.accepting = False
+    self.assertFalse(
+        self.manager.refresh_token_data(
+            self.token_data, presented_token=self.token_data["token"]
+        )
+    )
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 0.0)
+
+  def test_retry_after_sent_by_entra_sets_the_cooldown(self):
+    error = requests.exceptions.HTTPError(
+        "throttled", response=_response_with_retry_after("30")
+    )
+
+    with mock.patch.object(self.manager, "_request_token", side_effect=error):
+      renewed = self._refresh()
+
+    self.assertFalse(renewed)
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 30.0)
+
+  def test_expired_slot_checkout_skips_renewal_during_cooldown(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+    self.token_data["expires_at"] = time.time() - 1
+    self.manager.token_queue.put(self.token_data)
+
+    slot = self.manager.get_valid_token_slot(self._log)
+
+    self.assertEqual(slot["token"], INITIAL_TOKEN)
+    self.assertEqual(self.endpoint.request_count, 2)
+
+  def test_cooldowns_are_kept_per_application(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+    other_slot = {
+        "token": INITIAL_TOKEN,
+        "expires_at": time.time() + 3600,
+        "client_id": OTHER_CLIENT_ID,
+    }
+
+    delay = self.manager.renewal_retry_delay(other_slot)
+
+    self.assertEqual(delay, 0.0)
+
+
+class RetryAfterSecondsTest(unittest.TestCase):
+
+  def test_header_values(self):
+    cases = [
+        ("30", 30.0),
+        ("0", 0.0),
+        ("2.5", 2.5),
+        ("999", auth_manager._RENEWAL_COOLDOWN_MAX_SECONDS),  # pylint: disable=protected-access
+        ("soon", 0.0),
+        ("-5", 0.0),
+        ("nan", 0.0),
+        ("inf", 0.0),
+    ]
+    for value, expected in cases:
+      with self.subTest(value=value):
+        error = requests.exceptions.HTTPError(
+            "throttled", response=_response_with_retry_after(value)
+        )
+
+        seconds = auth_manager._retry_after_seconds(error)  # pylint: disable=protected-access
+
+        self.assertEqual(seconds, expected)
+
+  def test_header_on_a_chained_cause_is_used(self):
+    cause = requests.exceptions.HTTPError(
+        "throttled", response=_response_with_retry_after("12")
+    )
+    error = ConnectionError("token request did not complete")
+    error.__cause__ = cause
+
+    seconds = auth_manager._retry_after_seconds(error)  # pylint: disable=protected-access
+
+    self.assertEqual(seconds, 12.0)
+
+  def test_other_headers_are_skipped(self):
+    response = _response_with_retry_after("7")
+    response.headers = {"Content-Type": "application/json", **response.headers}
+    error = requests.exceptions.HTTPError("throttled", response=response)
+
+    seconds = auth_manager._retry_after_seconds(error)  # pylint: disable=protected-access
+
+    self.assertEqual(seconds, 7.0)
+
+  def test_causes_beyond_the_checked_depth_are_ignored(self):
+    error = requests.exceptions.HTTPError(
+        "throttled", response=_response_with_retry_after("9")
+    )
+    for _ in range(auth_manager._MAX_ERROR_CAUSES_CHECKED):  # pylint: disable=protected-access
+      wrapper = ConnectionError("wrapped")
+      wrapper.__cause__ = error
+      error = wrapper
+
+    seconds = auth_manager._retry_after_seconds(error)  # pylint: disable=protected-access
+
+    self.assertEqual(seconds, 0.0)
+
+  def test_errors_without_a_header_give_zero(self):
+    response = requests.Response()
+    response.status_code = 500
+    cases = [
+        None,
+        requests.exceptions.ConnectionError("network"),
+        requests.exceptions.HTTPError("server", response=response),
+    ]
+    for error in cases:
+      with self.subTest(error=repr(error)):
+        self.assertEqual(auth_manager._retry_after_seconds(error), 0.0)  # pylint: disable=protected-access
+
+
+class HoldLockUnlessStoppedTest(unittest.TestCase):
+
+  def test_lock_is_held_in_body_and_released_without_stop_event(self):
+    lock = threading.Lock()
+
+    with auth_manager.hold_lock_unless_stopped(lock, None) as held:
+      locked_in_body = lock.locked()
+
+    self.assertTrue(held)
+    self.assertTrue(locked_in_body)
+    self.assertFalse(lock.locked())
+
+  def test_lock_is_held_in_body_and_released_with_stop_event(self):
+    lock = threading.Lock()
+
+    with auth_manager.hold_lock_unless_stopped(
+        lock, threading.Event()
+    ) as held:
+      locked_in_body = lock.locked()
+
+    self.assertTrue(held)
+    self.assertTrue(locked_in_body)
+    self.assertFalse(lock.locked())
+
+  def test_stop_set_before_acquiring_reports_not_held_and_releases(self):
+    lock = threading.Lock()
+    stop_event = threading.Event()
+    stop_event.set()
+
+    with auth_manager.hold_lock_unless_stopped(lock, stop_event) as held:
+      pass
+
+    self.assertFalse(held)
+    self.assertFalse(lock.locked())
+
+  def test_stop_while_waiting_leaves_the_other_holder_in_place(self):
+    lock = threading.Lock()
+    lock.acquire()
+    self.addCleanup(lock.release)
+    stop_event = threading.Event()
+    stop_event.set()
+
+    with auth_manager.hold_lock_unless_stopped(lock, stop_event) as held:
+      pass
+
+    self.assertFalse(held)
+    self.assertTrue(lock.locked())
+
+  def test_error_in_body_releases_the_lock(self):
+    lock = threading.Lock()
+
+    with self.assertRaises(RuntimeError):
+      with auth_manager.hold_lock_unless_stopped(lock, threading.Event()):
+        raise RuntimeError("body failed")
+
+    self.assertFalse(lock.locked())
+
+  @mock.patch.object(auth_manager, "_STOP_POLL_SECONDS", 0.01)
+  def test_waits_until_the_other_holder_releases_when_stop_is_not_set(self):
+    lock = threading.Lock()
+    lock.acquire()
+    release_timer = threading.Timer(0.1, lock.release)
+    release_timer.start()
+    self.addCleanup(release_timer.cancel)
+
+    with auth_manager.hold_lock_unless_stopped(
+        lock, threading.Event()
+    ) as held:
+      locked_in_body = lock.locked()
+
+    self.assertTrue(held)
+    self.assertTrue(locked_in_body)
+    self.assertFalse(lock.locked())
+
+
+class TokenManagerStopTest(_CoordinatedRefreshTestCase):
+
+  def setUp(self):
+    super().setUp()
+    self.stop_event = threading.Event()
+    self.lock = _WaiterCountingLock()
+    self.manager._refresh_lock = self.lock  # pylint: disable=protected-access
+
+  def _stop_while_waiting(self, target):
+    self.lock.acquire()
+    self.addCleanup(self.lock.release)
+    thread, results = _start_thread(target)
+    self.assertTrue(self.lock.wait_for_waiters(1))
+    started = time.monotonic()
+
+    self.stop_event.set()
+    thread.join(timeout=JOIN_TIMEOUT_SECONDS)
+
+    self.assertFalse(thread.is_alive())
+    self.assertLess(time.monotonic() - started, 5.0)
+    return results
+
+  def test_waiting_caller_returns_after_stop_without_request(self):
+    results = self._stop_while_waiting(
+        lambda: self.manager.refresh_token_data(
+            self.token_data,
+            presented_token=INITIAL_TOKEN,
+            stop_event=self.stop_event,
+        )
+    )
+
+    self.assertEqual(results, [False])
+    self.assertEqual(self.endpoint.request_count, 0)
+
+  def test_stop_set_before_the_call_sends_no_request(self):
+    self.stop_event.set()
+
+    renewed = self.manager.refresh_token_data(
+        self.token_data,
+        presented_token=INITIAL_TOKEN,
+        stop_event=self.stop_event,
+    )
+
+    self.assertFalse(renewed)
+    self.assertEqual(self.endpoint.request_count, 0)
+
+  def test_caller_with_stop_event_renews_when_stop_is_not_set(self):
+    renewed = self.manager.refresh_token_data(
+        self.token_data,
+        presented_token=INITIAL_TOKEN,
+        stop_event=self.stop_event,
+    )
+
+    self.assertTrue(renewed)
+    self.assertEqual(self.endpoint.request_count, 1)
+
+  def test_waiting_expired_slot_checkout_returns_after_stop(self):
+    self.token_data["expires_at"] = time.time() - 1
+    self.manager.token_queue.put(self.token_data)
+
+    results = self._stop_while_waiting(
+        lambda: self.manager.get_valid_token_slot(
+            self._log, stop_event=self.stop_event
+        )
+    )
+
+    self.assertEqual(results, [self.token_data])
+    self.assertEqual(self.token_data["token"], INITIAL_TOKEN)
+    self.assertEqual(self.endpoint.request_count, 0)
+
+
 class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
 
   @mock.patch("util.connectors.random.uniform", return_value=0.0)
@@ -568,21 +943,18 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     self._assert_workers_completed(raised, unfinished)
     self.assertTrue(self.endpoint.first_request_hold_released)
     self.assertEqual(self.endpoint.request_count, 2)
-    completed = [
-        index
-        for index, responses in enumerate(results)
-        if list(responses) == [str(index)]
-    ]
-    self.assertEqual(len(completed), WORKER_COUNT - 1)
-    self.assertEqual(results.count({}), 1)
+    for index, responses in enumerate(results):
+      self.assertEqual(list(responses), [str(index)])
     self._assert_logs_hold_no_credentials()
 
   @mock.patch("util.connectors.random.uniform", return_value=0.0)
-  @mock.patch("util.connectors.time.sleep", return_value=None)
-  def test_url_invoker_batches_end_when_follow_up_issues_no_token(
-      self, _sleep, _uniform
+  @mock.patch("util.connectors.time.sleep")
+  def test_url_invoker_keeps_batches_when_follow_up_issues_no_token(
+      self, sleep, _uniform
   ):
-    self.endpoint.accepting = False
+    clock = _install_fake_clock(self)
+    sleep.side_effect = clock.advance
+    self.endpoint.unavailable_serials = frozenset({1, 2})
     self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
         self.endpoint, WORKER_COUNT - 1
     )
@@ -606,9 +978,48 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
 
     self._assert_workers_completed(raised, unfinished)
     self.assertTrue(self.endpoint.first_request_hold_released)
-    self.assertEqual(self.endpoint.request_count, 2)
-    self.assertEqual(results, [{}] * WORKER_COUNT)
-    self.assertEqual(session.sent_tokens, [INITIAL_TOKEN] * WORKER_COUNT)
+    # The shared request and its follow-up issued no token; one request sent
+    # after the cooldown issued the token every worker then used.
+    self.assertEqual(self.endpoint.request_count, 3)
+    for index, responses in enumerate(results):
+      self.assertEqual(list(responses), [str(index)])
+    self.assertEqual(
+        set(session.sent_tokens) - {INITIAL_TOKEN},
+        {f"{RENEWED_TOKEN_PREFIX}3"},
+    )
+    self.assertFalse(any("dropped permanently" in line for line in self.logs))
+    self._assert_logs_hold_no_credentials()
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep")
+  def test_url_invoker_ends_batch_when_renewal_keeps_failing(
+      self, sleep, _uniform
+  ):
+    clock = _install_fake_clock(self)
+    sleep.side_effect = clock.advance
+    self.endpoint.accepting = False
+    invoker = connectors.UrlInvoker(self.manager, 1, 1, 0, 0.0)
+    session = _FakeGraphSession()
+
+    responses = invoker.execute_batch_request(
+        session=session,
+        batch_url=BATCH_URL,
+        token_manager=self.manager,
+        token_data=self.token_data,
+        requests_payload=[{"id": "1", "method": "GET", "url": "/users"}],
+        logger=self._log,
+        context="concurrency_test",
+    )
+
+    self.assertEqual(responses, {})
+    # Each attempt of the batch (the manager allows 3) asked for one token.
+    self.assertEqual(len(session.sent_tokens), self.manager.retries)
+    self.assertEqual(self.endpoint.request_count, self.manager.retries)
+    retry_lines = [
+        line for line in self.logs if "Retrying 1 pending request(s)" in line
+    ]
+    self.assertEqual(len(retry_lines), self.manager.retries)
+    self.assertTrue(any("dropped permanently" in line for line in self.logs))
     self._assert_logs_hold_no_credentials()
 
   @mock.patch("util.batch_client.random.uniform", return_value=0.0)
@@ -741,7 +1152,8 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     self._assert_logs_hold_no_credentials()
 
 
-class CertTokenManagerCoordinatedRefreshTest(unittest.TestCase):
+class _CertTokenManagerTestCase(unittest.TestCase):
+  """Shared fixtures: a real CertTokenManager wired to a fake token endpoint."""
 
   def setUp(self):
     super().setUp()
@@ -772,6 +1184,9 @@ class CertTokenManagerCoordinatedRefreshTest(unittest.TestCase):
         "client_id": CLIENT_ID,
         "domain": SHAREPOINT_DOMAIN,
     }
+
+
+class CertTokenManagerCoordinatedRefreshTest(_CertTokenManagerTestCase):
 
   def test_simultaneous_401_workers_share_one_renewal(self):
     def _worker(_index):
@@ -943,6 +1358,271 @@ class CertTokenManagerCoordinatedRefreshTest(unittest.TestCase):
     for line in logs:
       self.assertNotIn(INITIAL_TOKEN, line)
       self.assertNotIn(RENEWED_TOKEN_PREFIX, line)
+
+
+class CertTokenManagerCooldownAndStopTest(_CertTokenManagerTestCase):
+  """Renewal cooldown and Stop handling for SharePoint token slots."""
+
+  def setUp(self):
+    super().setUp()
+    self.clock = _install_fake_clock(self)
+    self.stop_event = threading.Event()
+
+  def _refresh(self) -> bool:
+    return self.manager.refresh_token_data(
+        self.token_data, presented_token=INITIAL_TOKEN
+    )
+
+  def _queue_expired_slot(self) -> None:
+    self.token_data["expires_at"] = time.time() - 1
+    domain_queue = queue.Queue()
+    domain_queue.put(self.token_data)
+    self.manager._domain_queues[SHAREPOINT_DOMAIN] = domain_queue  # pylint: disable=protected-access
+
+  def _stop_while_waiting(self, target):
+    lock = _WaiterCountingLock()
+    self.manager._lock = lock  # pylint: disable=protected-access
+    lock.acquire()
+    self.addCleanup(lock.release)
+    thread, results = _start_thread(target)
+    self.assertTrue(lock.wait_for_waiters(1))
+
+    self.stop_event.set()
+    thread.join(timeout=JOIN_TIMEOUT_SECONDS)
+
+    self.assertFalse(thread.is_alive())
+    return results
+
+  def test_cooldown_starts_after_two_requests_issue_no_token(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+
+    renewed = self._refresh()
+
+    self.assertFalse(renewed)
+    self.assertEqual(self.endpoint.request_count, 2)
+    self.assertEqual(
+        self.manager.renewal_retry_delay(self.token_data),
+        auth_manager._RENEWAL_COOLDOWN_BASE_SECONDS,  # pylint: disable=protected-access
+    )
+
+  def test_token_issued_after_cooldown_clears_it(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+    self.clock.advance(self.manager.renewal_retry_delay(self.token_data))
+    self.endpoint.accepting = True
+
+    renewed = self._refresh()
+
+    self.assertTrue(renewed)
+    self.assertEqual(self.endpoint.request_count, 3)
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 0.0)
+
+  def test_retry_after_on_the_cause_sets_the_cooldown(self):
+    cause = requests.exceptions.HTTPError(
+        "throttled", response=_response_with_retry_after("20")
+    )
+
+    def _acquire(client_id, sharepoint_domain, current_logger=None):
+      del client_id, sharepoint_domain, current_logger
+      raise ConnectionError("token request did not complete") from cause
+
+    self.manager._acquire_token_for_domain = _acquire  # pylint: disable=protected-access
+
+    renewed = self._refresh()
+
+    self.assertFalse(renewed)
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 20.0)
+
+  def test_cooldowns_are_kept_per_domain(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+    other_slot = dict(self.token_data, domain=OTHER_SHAREPOINT_DOMAIN)
+
+    delay = self.manager.renewal_retry_delay(other_slot)
+
+    self.assertEqual(delay, 0.0)
+
+  def test_expired_slot_checkout_skips_renewal_during_cooldown(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._refresh()
+    self._queue_expired_slot()
+
+    slot = self.manager.get_valid_token_slot(SHAREPOINT_DOMAIN)
+
+    self.assertEqual(slot["token"], INITIAL_TOKEN)
+    self.assertEqual(self.endpoint.request_count, 2)
+
+  def test_expired_slot_checkout_failure_and_success_update_cooldown(self):
+    self.endpoint.accepting = False
+    self._refresh()
+    self._queue_expired_slot()
+    self.manager.get_valid_token_slot(SHAREPOINT_DOMAIN)
+    delay_after_failure = self.manager.renewal_retry_delay(self.token_data)
+    self.clock.advance(delay_after_failure)
+    self.endpoint.accepting = True
+    self._queue_expired_slot()
+
+    slot = self.manager.get_valid_token_slot(SHAREPOINT_DOMAIN)
+
+    self.assertEqual(
+        delay_after_failure,
+        auth_manager._RENEWAL_COOLDOWN_BASE_SECONDS,  # pylint: disable=protected-access
+    )
+    self.assertEqual(slot["token"], f"{RENEWED_TOKEN_PREFIX}3")
+    self.assertEqual(self.manager.renewal_retry_delay(self.token_data), 0.0)
+
+  def test_waiting_caller_returns_after_stop_without_request(self):
+    results = self._stop_while_waiting(
+        lambda: self.manager.refresh_token_data(
+            self.token_data,
+            presented_token=INITIAL_TOKEN,
+            stop_event=self.stop_event,
+        )
+    )
+
+    self.assertEqual(results, [False])
+    self.assertEqual(self.endpoint.request_count, 0)
+
+  def test_waiting_expired_slot_checkout_returns_after_stop(self):
+    self._queue_expired_slot()
+
+    results = self._stop_while_waiting(
+        lambda: self.manager.get_valid_token_slot(
+            SHAREPOINT_DOMAIN, stop_event=self.stop_event
+        )
+    )
+
+    self.assertEqual(results, [self.token_data])
+    self.assertEqual(self.token_data["token"], INITIAL_TOKEN)
+    self.assertEqual(self.endpoint.request_count, 0)
+
+
+class StopEventPassThroughTest(unittest.TestCase):
+  """Workers hand the scan's Stop event to the token manager."""
+
+  def setUp(self):
+    super().setUp()
+    self.token_manager = mock.Mock(retries=1)
+    self.token_manager.renewal_retry_delay.return_value = 0.0
+    self.token_data = {"token": INITIAL_TOKEN, "client_id": CLIENT_ID}
+    # The back-off wait reports Stop, so each worker ends after one attempt.
+    self.stop_event = mock.Mock()
+    self.stop_event.is_set.return_value = False
+    self.stop_event.wait.return_value = True
+
+  def _batch_client_run(self, response) -> None:
+    session = mock.Mock()
+    session.post.return_value = response
+    client = batch_client.GraphBatchClient()
+    with self.assertRaises(RuntimeError):
+      client.execute_batch_request(
+          session=session,
+          batch_url=BATCH_URL,
+          token_manager=self.token_manager,
+          token_data=self.token_data,
+          requests_payload=[{"id": "1", "method": "GET", "url": "/users"}],
+          metrics=mock.Mock(),
+          limiter=mock.Mock(),
+          stop_event=self.stop_event,
+      )
+
+  def _assert_refresh_received_stop_event(self) -> None:
+    self.token_manager.refresh_token_data.assert_called_once_with(
+        self.token_data,
+        presented_token=INITIAL_TOKEN,
+        stop_event=self.stop_event,
+    )
+
+  def test_graph_batch_client_outer_401(self):
+    self._batch_client_run(mock.Mock(status_code=401))
+
+    self._assert_refresh_received_stop_event()
+
+  def test_graph_batch_client_item_401(self):
+    response = mock.Mock(status_code=200)
+    response.json.return_value = {"responses": [{"id": "1", "status": 401}]}
+
+    self._batch_client_run(response)
+
+    self._assert_refresh_received_stop_event()
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_url_invoker_item_401(self, _sleep, _uniform):
+    response = mock.Mock(status_code=200)
+    response.json.return_value = {
+        "responses": [{"id": "1", "status": 401, "body": {}}]
+    }
+    session = mock.Mock()
+    session.post.return_value = response
+    invoker = connectors.UrlInvoker(self.token_manager, 1, 1, 0, 0.0)
+
+    invoker.execute_batch_request(
+        session=session,
+        batch_url=BATCH_URL,
+        token_manager=self.token_manager,
+        token_data=self.token_data,
+        requests_payload=[{"id": "1", "method": "GET", "url": "/users"}],
+        logger=lambda _message: None,
+        stop_event=self.stop_event,
+    )
+
+    self._assert_refresh_received_stop_event()
+
+  def test_url_invoker_slot_checkout(self):
+    stop_event = threading.Event()
+    stop_event.set()
+    self.token_manager.get_valid_token_slot.return_value = self.token_data
+    invoker = connectors.UrlInvoker(self.token_manager, 1, 1, 0, 0.0)
+    logs: list[str] = []
+
+    invoker.invoke(RESOURCE_URL, [], logs.append, stop_event=stop_event)
+
+    self.token_manager.get_valid_token_slot.assert_called_once_with(
+        logs.append, stop_event=stop_event
+    )
+    self.token_manager.return_token_slot.assert_called_once_with(
+        self.token_data
+    )
+
+  @mock.patch(
+      "util.files_shallow.sp_rest_connector.time.sleep", return_value=None
+  )
+  def test_sp_rest_connector_401(self, _sleep):
+    stop_event = threading.Event()
+    slot = dict(self.token_data, domain=SHAREPOINT_DOMAIN)
+    self.token_manager.get_valid_token_slot.return_value = slot
+    self.token_manager.get_session.return_value.get.return_value = mock.Mock(
+        status_code=401, text="Unauthorized"
+    )
+    connector = sp_rest_connector.SpRestConnector(
+        self.token_manager, max_retries=2
+    )
+    logs: list[str] = []
+
+    with self.assertRaises(PermissionError):
+      connector._execute_get(  # pylint: disable=protected-access
+          f"https://{SHAREPOINT_DOMAIN}/_api/web",
+          f"https://{SHAREPOINT_DOMAIN}",
+          SHAREPOINT_DOMAIN,
+          logs.append,
+          stop_event,
+      )
+
+    self.token_manager.get_valid_token_slot.assert_called_once_with(
+        SHAREPOINT_DOMAIN, logs.append, stop_event=stop_event
+    )
+    self.token_manager.refresh_token_data.assert_called_once_with(
+        slot,
+        logs.append,
+        presented_token=INITIAL_TOKEN,
+        stop_event=stop_event,
+    )
 
 
 class TokenSlotSingleWriterTest(unittest.TestCase):

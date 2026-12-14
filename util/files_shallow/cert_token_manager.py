@@ -25,7 +25,7 @@ import requests
 from core import cert_auth
 from util import redactor
 from util import security_validators
-from util.auth_manager import TokenManager
+from util.auth_manager import TokenManager, hold_lock_unless_stopped
 from util.constants import THROTTLING_STATUS_CODES
 from util.scope_validator import validate_sharepoint_token_roles
 
@@ -273,8 +273,21 @@ class CertTokenManager(TokenManager):
       self,
       sharepoint_domain: str,
       current_logger: Optional[Callable[[str], None]] = None,
+      *,
+      stop_event: Optional[threading.Event] = None,
   ) -> Dict[str, Any]:
-    """Checks out a valid token slot for the given SharePoint domain."""
+    """Checks out a valid token slot for the given SharePoint domain.
+
+    Args:
+      sharepoint_domain: SharePoint domain the token is for.
+      current_logger: Optional callback that receives log messages.
+      stop_event: Event that is set when the user stops the scan. Once it is
+        set, a caller waiting for the renewal lock gets the slot back without
+        a renewal.
+
+    Returns:
+      A checked-out token slot. Return it with return_token_slot().
+    """
     sharepoint_domain = self._validate_domain(sharepoint_domain)
     if sharepoint_domain not in self._domain_queues:
       self.ensure_domain_authenticated(sharepoint_domain, current_logger)
@@ -284,14 +297,16 @@ class CertTokenManager(TokenManager):
 
     if time.time() > token_data["expires_at"]:
       attempts_before_wait = self._renewal_attempt_count(token_data)
-      with self._lock:
+      with hold_lock_unless_stopped(self._lock, stop_event) as held:
         # Peers that sent the requests for the waiting workers have already
         # covered this checkout, whether or not a token was issued.
         if (
-            time.time() > token_data["expires_at"]
+            held
+            and time.time() > token_data["expires_at"]
             and not self._waiting_group_has_asked(
                 token_data, attempts_before_wait
             )
+            and self.renewal_retry_delay(token_data) == 0
         ):
           if current_logger:
             current_logger(
@@ -308,7 +323,9 @@ class CertTokenManager(TokenManager):
                 token=refreshed["token"],
                 expires_at=refreshed["expires_at"],
             )
+            self._record_renewal_outcome(token_data, None)
           except Exception as e:
+            self._record_renewal_outcome(token_data, e)
             if current_logger:
               current_logger(f"Failed to refresh SharePoint token: {e}")
           finally:
@@ -333,6 +350,7 @@ class CertTokenManager(TokenManager):
       current_logger: Optional[Callable[[str], None]] = None,
       *,
       presented_token: Optional[str] = None,
+      stop_event: Optional[threading.Event] = None,
   ) -> bool:
     """Renews the shared SharePoint token once per presented credential.
 
@@ -346,24 +364,37 @@ class CertTokenManager(TokenManager):
         one waiting worker sends a follow-up request; when that issues no
         token either, the remaining waiting workers share the outcome and
         send no further request. When omitted, the token is always renewed.
+      stop_event: Event that is set when the user stops the scan. Once it is
+        set, a caller waiting for the renewal lock returns without sending a
+        request.
 
     Returns:
-      True when the slot holds a token newer than the presented one.
+      True when the slot holds a token newer than the presented one. False
+      when no token was issued, when renewals for the slot are in a cooldown
+      (see renewal_retry_delay()), or when Stop was set.
     """
     attempts_before_wait = self._renewal_attempt_count(token_data)
     try:
-      with self._lock:
+      with hold_lock_unless_stopped(self._lock, stop_event) as held:
+        if not held:
+          return False
         if presented_token is not None:
           if token_data["token"] != presented_token:
             return True
           if self._waiting_group_has_asked(token_data, attempts_before_wait):
             return False
+        if self.renewal_retry_delay(token_data) > 0:
+          return False
         try:
           refreshed = self._acquire_token_for_domain(
               token_data["client_id"], token_data["domain"], current_logger
           )
+        except Exception as error:
+          self._record_renewal_outcome(token_data, error)
+          raise
         finally:
           self._record_renewal_attempt(token_data)
+        self._record_renewal_outcome(token_data, None)
         # Both fields are stored in one call so readers see a matching pair.
         token_data.update(
             token=refreshed["token"],

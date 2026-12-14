@@ -108,7 +108,9 @@ class SpRestConnector:
     security_validators.validate_sharepoint_url(
         endpoint, policy=self._host_policy()
     )
-    token_data = self.cert_token_manager.get_valid_token_slot(domain, logger)
+    token_data = self.cert_token_manager.get_valid_token_slot(
+        domain, logger, stop_event=stop_event
+    )
     session = self.cert_token_manager.get_session()
 
     try:
@@ -205,7 +207,10 @@ class SpRestConnector:
             )
           logger(f"SharePoint REST 401 on {base_url}. Refreshing cert token...")
           self.cert_token_manager.refresh_token_data(
-              token_data, logger, presented_token=sent_token
+              token_data,
+              logger,
+              presented_token=sent_token,
+              stop_event=stop_event,
           )
           time.sleep(1.0)
           continue

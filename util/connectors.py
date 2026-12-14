@@ -84,7 +84,9 @@ class UrlInvoker():
             if logger is None:
                 logger = lambda x: None
 
-            token_data = self.token_manager.get_valid_token_slot(logger)
+            token_data = self.token_manager.get_valid_token_slot(
+                logger, stop_event=stop_event
+            )
             session = self.token_manager.get_session()
 
             batch_url = f"{url}/$batch"
@@ -271,7 +273,9 @@ class UrlInvoker():
                                 " inline..."
                             )
                             token_manager.refresh_token_data(
-                                token_data, presented_token=sent_token
+                                token_data,
+                                presented_token=sent_token,
+                                stop_event=stop_event,
                             )
 
                         # If we have a specific Retry-After delay (retry_after_delay > 0), use it directly.
@@ -337,17 +341,33 @@ class UrlInvoker():
                         f"({auth_retries}/{MAX_AUTH_RETRIES})..."
                     )
                     if token_manager.refresh_token_data(
-                        token_data, presented_token=sent_token
+                        token_data,
+                        presented_token=sent_token,
+                        stop_event=stop_event,
                     ):
                         logger("Successfully refreshed token after 401.")
                         # Do not penalize normal retry budget for a successful refresh.
                         current_try -= 1
                         continue
+                    if stop_event and stop_event.is_set():
+                        break
+                    # The pending items are kept and sent again after a
+                    # back-off. MAX_AUTH_RETRIES above bounds how often.
+                    wait = max(
+                        token_manager.renewal_retry_delay(token_data),
+                        float(min(BACKOFF ** auth_retries, 30)),
+                    ) + random.uniform(0, 1.0)
                     logger(
-                        f"Failed to refresh token after 401 in {context}. "
-                        "Credentials or consent may have been revoked; aborting batch."
+                        f"Token renewal did not complete in {context}. Retrying "
+                        f"{len(pending_requests)} pending request(s) in "
+                        f"{wait:.1f}s ({auth_retries}/{MAX_AUTH_RETRIES})."
                     )
-                    break
+                    if stop_event:
+                        if stop_event.wait(timeout=wait):
+                            break
+                    else:
+                        time.sleep(wait)
+                    continue
                 else:
                     logger(
                         f"Batch failed with {resp.status_code}:"
