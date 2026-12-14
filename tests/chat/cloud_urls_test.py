@@ -242,7 +242,6 @@ class ChatCloudUrlsTest(unittest.TestCase):
     service = chat_service.ChatScannerService(
         client=client,
         metrics=mock.Mock(),
-        audit_logger=mock.Mock(),
         stop_event=threading.Event(),
         log_func=lambda _: None,
         ui_callback=mock.Mock(),
@@ -304,7 +303,7 @@ class ChatCloudUrlsTest(unittest.TestCase):
     self.assertEqual(
         called_urls[1],
         "https://graph.microsoft.us/v1.0/users?"
-        "$filter=userPrincipalName eq 'alice@contoso.us'"
+        "$filter=userPrincipalName eq 'alice%40contoso.us'"
         "&$select=id,userPrincipalName",
     )
 

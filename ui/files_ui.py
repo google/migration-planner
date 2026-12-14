@@ -14,11 +14,40 @@ import threading
 from util.monitoring import ResourceMonitor
 from estimators.factory import EstimatorFactory
 from util.enums import FailureType
+from util import csv_utils
+from util import local_storage
+from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util.scope_validator import PermissionsNotConfirmedError
+from util import dependency_guard
+from util import provenance
 from util import run_logger
+from util import security_validators
 import json
 import pandas as pd
 import math
 import re
+
+ENCRYPTED_FILES_TOOLTIP_TEXT = (
+    "Deep Scan only. Enabling this option temporarily downloads up to the "
+    "first 10 KB of each file's content into memory to check RMS/MIP "
+    "encryption headers and discards those bytes immediately without writing "
+    "them to disk. Causes performance degradation."
+)
+
+ENCRYPTED_FILES_CONSENT_TITLE = "Data Access & Performance Consent"
+ENCRYPTED_FILES_CONSENT_MSG = (
+    "Enabling 'Scan for Encrypted Files (RMS/MIP)' goes beyond standard "
+    "metadata-only scanning.\n\n"
+    "Data Access Notice: To detect RMS/MIP protection, this tool temporarily "
+    "downloads up to the first 10 KB (10,240 bytes) of each file's content "
+    "into local memory to inspect encryption headers. Those bytes are "
+    "discarded immediately after inspection and are never written to disk "
+    "or transmitted externally.\n\n"
+    "Performance Impact: This requires an additional request per file and "
+    "will cause significant performance degradation. Enable this only if you "
+    "need to identify RMS/MIP protected files.\n\n"
+    "Do you consent to this file content inspection and wish to continue?"
+)
 
 def format_range(low, high):
   def format_boundary(kb_val):
@@ -78,6 +107,28 @@ def get_license_fallback_banner_text(data):
   )
 
 
+# Graph permissions a Files scan may use, for every sign-in of a Files run.
+FILES_ALLOWED_ROLES = frozenset({
+    "Sites.Read.All",
+    "Sites.Selected",
+    "LicenseAssignment.Read.All",
+})
+
+
+def required_site_scope(config):
+  """Returns the Graph site permission a Files scan sign-in must carry.
+
+  Sites.Selected is enough only when the scan reads the sites listed in a CSV.
+  A tenant-wide scan needs Sites.Read.All, even if a CSV path is still filled
+  in from an earlier run.
+  """
+  if getattr(config, "user_source", None) == "csv" and getattr(
+      config, "csv_path", None
+  ):
+    return ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))
+  return "Sites.Read.All"
+
+
 class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def __init__(self):
     try:
@@ -88,6 +139,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     super().__init__()
     self.factory = None
     self._runtime_summary_logged = False
+    # Certificates used by the current run, for the completion reminder.
+    self.certificate_reminders = []
+    self.pending_legacy_certificates = []
+    self.certificate_local_copies_removed = False
 
   def setup_variables(self):
     super().setup_variables()
@@ -102,10 +157,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.parallel_batches = ctk.IntVar(value=5)
 
   def _is_valid_email(self, val):
-    return bool(re.match(r'^[^@]+@[^@]+\.[^@]+$', val))
+    return isinstance(val, str) and bool(
+        re.fullmatch(r'[^@\s:/\\?]+@[^@\s:/\\?#]+\.[^@\s:/\\?#]+', val)
+    )
 
   def _is_valid_url(self, val):
-    return val.startswith("http://") or val.startswith("https://")
+    try:
+      security_validators.validate_sharepoint_url(val)
+      return True
+    except ValueError:
+      return False
 
   # ==========================
   # VIEW: CONFIGURATION
@@ -254,6 +315,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         border_color=COLOR_TEXT_SUB,
     )
     self.cb_encrypted_files.pack(side="left", padx=10)
+    self.cb_encrypted_files_tooltip = ui_utils.ToolTip(
+        self.cb_encrypted_files, ENCRYPTED_FILES_TOOLTIP_TEXT
+    )
 
     self.cb_depth_report = ctk.CTkCheckBox(
         additional_settings_frame,
@@ -680,7 +744,19 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.log_msg("Fetching tenant licenses for ETA calculation...")
     try:
       manager = self.factory.get_manager()
-      manager.authenticate_all(self.log_msg, required_scopes=["LicenseAssignment.Read.All"])
+      # For an uploaded site report this is the only sign-in of the run, so
+      # it compares the token against the Files permissions as well.
+      # Read from __dict__: a plain attribute lookup on a Tk widget falls
+      # through to the Tcl interpreter when the attribute is not set.
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=["LicenseAssignment.Read.All"],
+          allowed_scopes=set(FILES_ALLOWED_ROLES),
+          confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
+      )
+    except PermissionsNotConfirmedError:
+      # The user chose to stop; execute_migration_scan ends the run.
+      raise
     except ValueError as err:
       self.log_msg(f"[ERROR] License fetch skipped: {err}")
       return {"fetchError": "app is missing the LicenseAssignment.Read.All permission"}
@@ -744,6 +820,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     try:
       self.log_msg("--- Starting Batch Scan ---")
       self.log_msg(f"Cloud Environment: {get_cloud_profile().summary_text}")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
@@ -769,20 +850,43 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       }
 
       self.id_to_display_name = id_to_display
-      self.factory = EstimatorFactory(config, logger=self.log_msg, stop_event=self.stop_scan_event, id_to_display_name=id_to_display)
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
+      self.factory = EstimatorFactory(
+          config,
+          logger=self.log_msg,
+          stop_event=self.stop_scan_event,
+          id_to_display_name=id_to_display,
+          confirm_overprivileged=self._confirm_overprivileged,
+      )
       
       self.skipped_actual_scan = False
+      self._last_manifest_path = None
+      self._provenance_workload = "files"
+      self._last_execution_mode = "shallow_scan" if config.shallow_scan else "deep_scan"
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
+      self._last_watermark = None
       file_metrics = self._try_get_metrics_from_csv_report(config)
+      loaded_from_csv_report = file_metrics is not None
+      if loaded_from_csv_report:
+        self._last_execution_mode = "csv_recalculate"
+        self._last_scan_mode = provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+        self._last_watermark = provenance.UPLOADED_REPORT_WATERMARK
+        self.log_msg(
+            f"Scan provenance: {self._last_scan_mode} "
+            f"({provenance.UPLOADED_REPORT_WATERMARK})"
+        )
       failures = []
       if file_metrics is None:
         manager = self.factory.get_manager()
         manager.authenticate_all(
             self.log_msg,
-            required_scopes=[
-                "Sites.Read.All",
-                "Files.Read.All",
-                "LicenseAssignment.Read.All",
-            ],
+            required_scopes=[required_site_scope(config)],
+            allowed_scopes=set(FILES_ALLOWED_ROLES),
+            confirm_overprivileged=self._confirm_overprivileged,
         )
         if config.shallow_scan:
           estimator = self.factory.get_shallow_files_estimator(
@@ -960,8 +1064,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       
       ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      output_dir = os.path.join("outputs", ts)
-      os.makedirs(output_dir, exist_ok=True)
+      output_dir = local_storage.get_outputs_dir(ts)
       
       report_path = os.path.join(output_dir, f"site_report_{ts}.csv")
 
@@ -1011,16 +1114,19 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if "Resource Count" in df_output.columns:
         df_output.drop(columns=["Resource Count"], inplace=True)
       
-      df_output.to_csv(report_path, index=False)
+      csv_utils.safe_to_csv(df_output, report_path, index=False)
+      local_storage.restrict_file_permissions(report_path)
       
-      batches_dir = os.path.join(output_dir, "suggested_batches")
-      os.makedirs(batches_dir, exist_ok=True)
+      batches_dir = local_storage.ensure_private_dir(
+          os.path.join(output_dir, "suggested_batches")
+      )
 
       # Export AMR map if available
       if "folderAmrBatchSplit" in file_metrics and file_metrics["folderAmrBatchSplit"]:
           amr_path = os.path.join(batches_dir, "depth_report.csv")
           amr_df = pd.DataFrame(file_metrics["folderAmrBatchSplit"])
-          amr_df.to_csv(amr_path, index=False)
+          csv_utils.safe_to_csv(amr_df, amr_path, index=False)
+          local_storage.restrict_file_permissions(amr_path)
           self.log_msg(f"Depth report exported to: {amr_path}")
       
       def _build_entity_export(rows):
@@ -1040,7 +1146,8 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           batch_export = _build_entity_export(batch_data)
           safe_name = batch.replace(" ", "")
           batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-          batch_export.to_csv(batch_path, index=False)
+          csv_utils.safe_to_csv(batch_export, batch_path, index=False)
+          local_storage.restrict_file_permissions(batch_path)
 
       # Sites with >500k-item entities are planned into regular batches above and
       # additionally listed here, since those entities must be split before migration.
@@ -1049,19 +1156,68 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         deep_scan_path = os.path.join(
             batches_dir, shallow_ui_helpers.DEEP_SCAN_RECOMMENDED_FILENAME
         )
-        _build_entity_export(df_output[deep_scan_mask]).to_csv(deep_scan_path, index=False)
+        csv_utils.safe_to_csv(
+            _build_entity_export(df_output[deep_scan_mask]),
+            deep_scan_path,
+            index=False,
+        )
+        local_storage.restrict_file_permissions(deep_scan_path)
         self.log_msg(f"Deep Scan recommended sites exported to: {deep_scan_path}")
+
+      if loaded_from_csv_report:
+        exec_mode = "csv_recalculate"
+        scan_mode = provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+        watermark = provenance.UPLOADED_REPORT_WATERMARK
+      elif is_shallow_mode:
+        exec_mode = "shallow_scan"
+        scan_mode = provenance.SCAN_MODE_LIVE
+        watermark = None
+      else:
+        exec_mode = "deep_scan"
+        scan_mode = provenance.SCAN_MODE_LIVE
+        watermark = None
+      self._last_execution_mode = exec_mode
+      self._last_scan_mode = scan_mode
+      self._last_watermark = watermark
+      file_metrics["scan_mode"] = scan_mode
+      if watermark:
+        file_metrics["watermark"] = watermark
+      try:
+        self._last_manifest_path = provenance.write_provenance_manifest(
+            output_dir,
+            workload="files",
+            execution_mode=exec_mode,
+            source=config.user_source,
+            scan_mode=scan_mode,
+            watermark=watermark,
+        )
+        self.log_msg(
+            "Provenance manifest written to:"
+            f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+        )
+      except Exception as manifest_err:  # pylint: disable=broad-except
+        # Provenance is a support signal only; never fail a completed scan over it.
+        self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
       
+      self.log_msg(TEARDOWN_REMINDER)
+      for reminder_line in shallow_ui_helpers.certificate_reminder_lines(self):
+        self.log_msg(reminder_line)
       self.ui_update("phase_status", source="plan_generation", status="complete")
       time.sleep(2)
       self.ui_update("complete", data=file_metrics)
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
         monitor.stop()
+      shallow_ui_helpers.close_scan_certificate_manager(self)
     
   # ==========================
   # VIEW: PROGRESS
@@ -1074,8 +1230,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
+    self._clear_log_footer_controls()
 
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
@@ -1087,20 +1242,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-    self.btn_export_logs = ctk.CTkButton(
-        self.footer,
-        text="Export logs",
-        command=self.export_logs,
-        fg_color=COLOR_TONAL_BG,
-        text_color=COLOR_TONAL_TEXT,
-        hover_color=COLOR_TONAL_HOVER,
-        border_width=0,
-        font=FONT_BODY_BOLD,
-        width=120,
-        height=40,
-        corner_radius=20,
-    )
-    self.btn_export_logs.pack(side="right", pady=15)
+    self._mount_export_log_controls()
 
   def stop_scan_logic(self):
     self.btn_action_primary.configure(state="disabled", text="Stopping scan...")
@@ -1402,6 +1544,15 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               text_color=COLOR_TEXT_MAIN,
           ).pack(anchor="w", padx=10, pady=(0, 10))
 
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+          ui_utils.render_unverified_input_banner(
+              self.view_results,
+              ctk,
+              watermark_text=data.get(
+                  "watermark", provenance.UPLOADED_REPORT_WATERMARK
+              ),
+          )
+
       rec_text = shallow_ui_helpers.get_large_resource_banner_text(self, data)
       if rec_text:
           ctk.CTkLabel(
@@ -1421,6 +1572,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               text_color=COLOR_TEXT_MAIN,
               justify="left",
           ).pack(anchor="w", padx=10, pady=(0, 10))
+
+      shallow_ui_helpers.build_certificate_reminder_banner(
+          self, self.view_results, ctk
+      )
 
       # Cards for simple metrics
       card_frame = ctk.CTkFrame(self.view_results, fg_color="transparent")
@@ -1624,8 +1779,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -1637,20 +1791,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -1834,7 +1975,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       return
         
     with open(f, "w", newline="", encoding="utf-8") as csvfile:
-      writer = csv.writer(csvfile)
+      writer = csv_utils.SafeCsvWriter(csv.writer(csvfile))
       
       # Section 1: Summary Metrics
       writer.writerow(["Summary Metrics", "Value"])
@@ -1914,6 +2055,14 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           ("Large Resource Count (Entities with >500k items)", data.get("tenantLevelLargeResourceCount", 0)),
           ("Total Scan Runtime", data.get("total_runtime", "N/A"))
       ])
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+        watermark_text = data.get(
+            "watermark", provenance.UPLOADED_REPORT_WATERMARK
+        )
+        summary_rows.append((
+            "Scan Provenance",
+            f"{provenance.SCAN_MODE_PREFILLED_CSV_BYPASS} - {watermark_text}",
+        ))
       
       for label, val in summary_rows:
           writer.writerow([label, val])
@@ -2141,6 +2290,18 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.val_eta_max_users = self.eta_max_users.get()
     self.val_parallel_batches = self.parallel_batches.get()
 
+    config = self._get_scan_configuration()
+    # Detection only: restore the flag this parse sets so that cancelling below
+    # leaves no stale state (the scan thread recomputes it).
+    prev_skipped_actual_scan = getattr(self, "skipped_actual_scan", False)
+    is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
+    self.skipped_actual_scan = prev_skipped_actual_scan
+    if not is_report_upload:
+      cred_error = shallow_ui_helpers.validate_credentials(config)
+      if cred_error:
+        messagebox.showerror("Validation Error", cred_error, parent=self)
+        return
+
     # Shallow Scan estimates versions from StorageMetrics at no extra cost.
     if self.val_include_file_versions and not self.val_shallow_scan:
         warning_msg = (
@@ -2158,21 +2319,17 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if not should_continue:
             return
 
-    if self.val_scan_encrypted_files:
-        warning_msg = (
-            "Enabling 'Scan for Encrypted Files (RMS/MIP)' will cause performance degradation "
-            "as it requires fetching content headers for every single file to detect encryption. "
-            "It is highly recommended to only enable this if you need to identify RMS/MIP protected files.\n\n"
-            "Would you still like to continue?"
-        )
+    encrypted_scan_consented = False
+    if self.val_scan_encrypted_files and not self.val_shallow_scan and not is_report_upload:
         should_continue = messagebox.askyesno(
-            title="Performance Warning",
-            message=warning_msg,
+            title=ENCRYPTED_FILES_CONSENT_TITLE,
+            message=ENCRYPTED_FILES_CONSENT_MSG,
             icon="warning",
             parent=self
         )
         if not should_continue:
             return
+        encrypted_scan_consented = True
       
     disclaimer_text = (
         "The estimations provided by this tool are calculated projections"
@@ -2191,13 +2348,18 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     if not should_proceed:
       return
 
-    config = self._get_scan_configuration()
-
     # Start a new run log before certificate steps so their messages land in it.
     run_logger.start_run("files")
+    if encrypted_scan_consented:
+      run_logger.log(
+          "Encrypted file scanning (RMS/MIP) enabled: user consented to "
+          "temporary in-memory inspection of up to 10 KB per file "
+          "(discarded immediately; never written to disk)."
+      )
     self._runtime_summary_logged = False
 
-    is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
+    self.certificate_reminders = []
+    self.pending_legacy_certificates = []
     if getattr(self, "val_shallow_scan", False) and not is_report_upload:
       if not shallow_ui_helpers.ensure_certificates_and_prompt(self, config, ctk):
         return
@@ -2232,9 +2394,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
 if __name__ == "__main__":
   """Application entry point."""
-  import urllib3
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+  dependency_guard.run_startup_check()
+  run_logger.capture_startup_logs()
+  from util.tls import configure_os_truststore
+
+  configure_os_truststore()
 
   # Configure High DPI scaling if necessary (Windows)
   try:

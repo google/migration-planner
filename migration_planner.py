@@ -54,7 +54,14 @@ from collections.abc import Mapping
 import os
 import subprocess
 import sys
-import customtkinter as ctk
+from util import dependency_guard
+
+try:
+  import customtkinter as ctk
+except ModuleNotFoundError:
+  dependency_guard.run_startup_check()
+  raise
+
 from util.cloud_environment import (
     CLOUD_ENVIRONMENT_ENV_VAR,
     CLOUD_PROFILES,
@@ -62,12 +69,34 @@ from util.cloud_environment import (
     parse_cloud_environment,
 )
 from util.constants import *
+from util.tls import configure_os_truststore
 
-WORKLOAD_MODULES: dict[str, str] = {
+_WORKLOAD_MODULES = {
     "Exchange": "scripts.exchange_online",
     "Chat": "scripts.chats",
     "Files": "scripts.files",
 }
+
+
+def launch_workload(
+    selection: str,
+    base_dir: str | None = None,
+    cloud_environment: str | None = None,
+):
+  """Launches an allowlisted planner module with cwd pinned to the repo root."""
+  module_name = _WORKLOAD_MODULES.get(selection)
+  if module_name is None:
+    return None
+  current_dir = base_dir or os.path.dirname(os.path.abspath(__file__))
+  kwargs = {"cwd": current_dir}
+  if cloud_environment is not None:
+    kwargs["env"] = build_launch_env(cloud_environment)
+  return subprocess.Popen(
+      [sys.executable, "-m", module_name],
+      **kwargs,
+  )
+
+WORKLOAD_MODULES: dict[str, str] = _WORKLOAD_MODULES
 
 
 def build_launch_env(
@@ -186,15 +215,25 @@ class SelectorApp(ctk.CTk):
 
   def launch_selected(self):
     selection = self.combobox.get()
-    module_name = WORKLOAD_MODULES.get(selection)
-    if not module_name:
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    if (
+        launch_workload(
+            selection,
+            base_dir=current_dir,
+            cloud_environment=self.cloud_environment.get(),
+        )
+        is None
+    ):
       return
-    # Hand the chosen cloud to the workload subprocess via environment variable.
-    env = build_launch_env(self.cloud_environment.get())
-    subprocess.Popen([sys.executable, "-m", module_name], env=env)
     self.destroy()
 
 
-if __name__ == "__main__":
+def main():
+  dependency_guard.run_startup_check()
+  configure_os_truststore()
   app = SelectorApp()
   app.mainloop()
+
+
+if __name__ == "__main__":
+  main()

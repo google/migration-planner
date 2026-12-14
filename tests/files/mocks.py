@@ -99,7 +99,7 @@ class MockTokenManager:
         self.test_data = test_data
         self.session = MockSession(test_data)
         
-    def get_valid_token_slot(self, logger=None):
+    def get_valid_token_slot(self, logger=None, *, stop_event=None):
         return {"token": "mock-token", "expires_at": time.time() + 3600}
         
     def get_session(self):
@@ -293,7 +293,7 @@ class MockCertTokenManager:
             if sharepoint_domain not in self.authenticated_domains:
                 self.authenticated_domains.append(sharepoint_domain)
 
-    def get_valid_token_slot(self, sharepoint_domain: str, current_logger=None) -> Dict[str, Any]:
+    def get_valid_token_slot(self, sharepoint_domain: str, current_logger=None, *, stop_event=None) -> Dict[str, Any]:
         self.ensure_domain_authenticated(sharepoint_domain, current_logger)
         return {
             "token": "mock-sp-token",
@@ -305,7 +305,7 @@ class MockCertTokenManager:
     def return_token_slot(self, sharepoint_domain: str, token_data: Dict[str, Any]):
         pass
 
-    def refresh_token_data(self, token_data: Dict[str, Any], current_logger=None) -> bool:
+    def refresh_token_data(self, token_data: Dict[str, Any], current_logger=None, *, presented_token=None, stop_event=None) -> bool:
         with self.lock:
             self.refresh_calls.append(token_data.get("domain"))
         token_data["token"] = "mock-sp-token-refreshed"

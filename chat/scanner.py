@@ -28,7 +28,6 @@ from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
 from util.cloud_environment import get_cloud_profile
 from util.rate_limiter import HybridLimiter
-from util.state_registry import AuditLogger
 from util.state_registry import MetricsRegistry
 
 logger = logging.getLogger(__name__)
@@ -39,7 +38,6 @@ class MigrationScanner:
 
   client: GraphBatchClient
   metrics: MetricsRegistry
-  audit_logger: AuditLogger | None
   default_limiter: HybridLimiter
   chat_limiter: HybridLimiter
   chat_batch_limiter: HybridLimiter
@@ -51,7 +49,6 @@ class MigrationScanner:
       self,
       client: GraphBatchClient,
       metrics: MetricsRegistry,
-      audit_logger: AuditLogger | None = None,
       default_limiter: HybridLimiter | None = None,
       chat_limiter: HybridLimiter | None = None,
       chat_batch_limiter: HybridLimiter | None = None,
@@ -61,7 +58,6 @@ class MigrationScanner:
   ) -> None:
     self.client = client
     self.metrics = metrics
-    self.audit_logger = audit_logger
     self.log_func = log_func
     self.default_limiter = default_limiter or HybridLimiter(
         requests_per_second=20.0
@@ -124,7 +120,6 @@ class MigrationScanner:
             token_data,
             self.metrics,
             self.chat_limiter,
-            self.audit_logger,
         )
         response_data = response.json()
         value = response_data.get("value", [])
@@ -296,7 +291,10 @@ class MigrationScanner:
                 value_10k[0].get("createdDateTime") if value_10k else None
             )
 
-            chan_url = f"{graph_base_url}/teams/{team_id}/channels/{channel_id}"
+            chan_url = (
+                f"{graph_base_url}/teams/{team_id}/channels/{channel_id}"
+                "?$select=id,createdDateTime"
+            )
             channel_data, _ = await self.client.get_with_retry_async(
                 session,
                 chan_url,
@@ -681,7 +679,7 @@ class MigrationScanner:
         batch_requests.append({
             "id": request_id,
             "method": "GET",
-            "url": f"/teams/{team_id}/channels",
+            "url": f"/teams/{team_id}/channels?$select=id,membershipType",
         })
       try:
         responses = self.client.execute_batch_request(
@@ -866,12 +864,12 @@ class MigrationScanner:
             {
                 "id": request_id_channels,
                 "method": "GET",
-                "url": f"/teams/{team_id}/channels",
+                "url": f"/teams/{team_id}/channels?$select=id,membershipType",
             },
             {
                 "id": request_id_members,
                 "method": "GET",
-                "url": f"/teams/{team_id}/members",
+                "url": f"/teams/{team_id}/members?$select=id",
             },
         ])
       try:

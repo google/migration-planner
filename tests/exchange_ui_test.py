@@ -224,6 +224,7 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
     fake_ctk = _FakeCtk()
     with (
         mock.patch.object(exchange_online_ui, "ctk", fake_ctk),
+        mock.patch.object(ui_utils, "ctk", fake_ctk),
         mock.patch.dict(
             os.environ,
             {CLOUD_ENVIRONMENT_ENV_VAR: CloudEnvironment.GCC_HIGH.value},
@@ -249,6 +250,7 @@ class ExchangeFeatureGatingTest(unittest.TestCase):
     )
     with (
         mock.patch.object(exchange_online_ui, "ctk", fake_ctk),
+        mock.patch.object(ui_utils, "ctk", fake_ctk),
         mock.patch.dict(
             os.environ,
             {CLOUD_ENVIRONMENT_ENV_VAR: CloudEnvironment.COMMERCIAL.value},

@@ -5,13 +5,11 @@ import itertools
 import json
 import os
 import random
-import ssl
 import time
 import traceback
 import typing
 
 import aiohttp
-import certifi
 from chat.scanner import MigrationScanner
 import pandas as pd
 import requests
@@ -19,7 +17,9 @@ from util.auth_manager import TokenManager
 from util.batch_client import GraphBatchClient
 from util.cloud_environment import get_cloud_profile
 from util.rate_limiter import HybridLimiter
+from util import security_validators
 import util.state_registry
+from util.tls import create_ssl_context
 
 
 class ChatScannerService:
@@ -29,14 +29,12 @@ class ChatScannerService:
       self,
       client: GraphBatchClient,
       metrics: util.state_registry.MetricsRegistry,
-      audit_logger: util.state_registry.AuditLogger,
       stop_event: typing.Any,
       log_func: typing.Callable[[str], None],
       ui_callback: typing.Callable[..., None],
   ) -> None:
     self.client = client
     self.metrics = metrics
-    self.audit_logger = audit_logger
     self.stop_event = stop_event
     self.log_func = log_func
     self.ui_callback = ui_callback
@@ -211,11 +209,24 @@ class ChatScannerService:
 
     session_token_data = auth.get_valid_token_slot()
     try:
-      ssl_context = ssl.create_default_context(cafile=certifi.where())
+      ssl_context = create_ssl_context()
       connector = aiohttp.TCPConnector(
           limit=100, keepalive_timeout=30, ssl=ssl_context
       )
-      async with aiohttp.ClientSession(connector=connector) as async_session:
+      host_policy = getattr(auth.get_session(), "cloud_host_policy", None)
+      trace_config = security_validators.create_aiohttp_host_trace_config(
+          policy=host_policy
+      )
+      connect_timeout, read_timeout = security_validators.DEFAULT_HTTP_TIMEOUT
+      client_timeout = aiohttp.ClientTimeout(
+          sock_connect=float(connect_timeout),
+          sock_read=float(read_timeout),
+      )
+      async with aiohttp.ClientSession(
+          connector=connector,
+          timeout=client_timeout,
+          trace_configs=[trace_config],
+      ) as async_session:
         tasks = [
             asyncio.create_task(
                 self._channel_worker(
@@ -258,16 +269,16 @@ class ChatScannerService:
         config, "user_source", "csv" if csv_path else "tenant"
     )
 
-    if config.tenant_id:
+    seed_tenant = getattr(auth, "canonical_tenant_id", None) or config.tenant_id
+    if seed_tenant:
       seed_val = int(
-          hashlib.sha256(config.tenant_id.encode("utf-8")).hexdigest(), 16
+          hashlib.sha256(seed_tenant.encode("utf-8")).hexdigest(), 16
       )
       random.seed(seed_val)
 
     scanner = MigrationScanner(
         client=self.client,
         metrics=self.metrics,
-        audit_logger=self.audit_logger,
         default_limiter=self.default_limiter,
         chat_limiter=self.chat_limiter,
         chat_batch_limiter=self.chat_batch_limiter,

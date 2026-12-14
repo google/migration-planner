@@ -8,6 +8,8 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from util.thread_safe_ds import AtomicInt
 from util.enums import FailureType
+from util import eo_utils
+from util.scope_validator import PermissionsNotConfirmedError
 import re
 
 class EOInPlaceArchiveEstimator(Estimator):
@@ -18,7 +20,8 @@ class EOInPlaceArchiveEstimator(Estimator):
             child_folder_url_invoker: UrlInvoker, 
             logger: Optional[Callable[[str], None]] = None, 
             stop_event: Optional[threading.Event] = None,
-            use_delta_api: bool = False
+            use_delta_api: bool = False,
+            confirm_overprivileged: Optional[Callable[[str, set], bool]] = None,
         ):
         super().__init__()
         self.config = config
@@ -38,8 +41,19 @@ class EOInPlaceArchiveEstimator(Estimator):
         )
 
         try:
-          self.aux_manager.authenticate_all(logger, required_scopes=[
-            "User.Read.All", "MailboxFolder.Read.All"])
+          self.aux_manager.authenticate_all(
+              logger,
+              required_scopes=["User.Read.All", "MailboxFolder.Read.All"],
+              # Everything the selected Exchange scan options may use, plus
+              # what this estimator needs, so only real extras are reported.
+              allowed_scopes=eo_utils.exchange_allowed_roles(config)
+              | {"User.Read.All", "MailboxFolder.Read.All"},
+              confirm_overprivileged=confirm_overprivileged,
+          )
+        except PermissionsNotConfirmedError:
+            # The user chose to stop; the caller ends the scan.
+            self.stop_event.set()
+            raise
         except Exception as e:
             if self.logger:
                 self.logger(f"Failed to authenticate aux manager. Please check if the client id and client secret are correct. Error: {e}")

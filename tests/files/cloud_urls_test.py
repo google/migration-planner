@@ -198,7 +198,7 @@ class FileEstimatorCloudUrlsTest(unittest.TestCase):
       expected_base = CLOUD_PROFILES[CloudEnvironment.GCC_HIGH].graph_base_url
       self.assertEqual(
           session.get.call_args.args[0],
-          f"{expected_base}/users/u@gov.us/drives?$select=sharePointIds",
+          f"{expected_base}/users/u%40gov.us/drives?$select=sharePointIds",
       )
     finally:
       estimator.shutdown()

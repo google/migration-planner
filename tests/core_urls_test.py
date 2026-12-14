@@ -24,6 +24,7 @@ from unittest import mock
 
 from util import auth_manager
 from util import connectors
+from util import constants
 from util import utils as core_utils
 from util.cloud_environment import (
     CLOUD_ENVIRONMENT_ENV_VAR,
@@ -32,19 +33,25 @@ from util.cloud_environment import (
 )
 
 
-def _mock_token_response(token: str = "tok-123", expires_in: int = 3600):
-  resp = mock.Mock()
-  resp.raise_for_status = mock.Mock()
-  resp.json.return_value = {"access_token": token, "expires_in": expires_in}
-  return resp
+def _mock_msal_app(
+    authority: str, token: str = "tok-123", expires_in: int = 3600
+):
+  fake_app = mock.MagicMock()
+  fake_app.authority.token_endpoint = f"{authority}/oauth2/v2.0/token"
+  fake_app.acquire_token_for_client.return_value = {
+      "access_token": token,
+      "expires_in": expires_in,
+  }
+  return fake_app
 
 
 class TokenManagerCloudEndpointsTest(unittest.TestCase):
-  """Covers TokenManager using active cloud token URL and OAuth scope."""
+  """Covers TokenManager using active cloud authority and OAuth scope."""
 
   def test_authenticate_all_uses_active_cloud_token_url_and_scope(self):
     for cloud_env in CloudEnvironment:
       profile = CLOUD_PROFILES[cloud_env]
+      expected_authority = f"{profile.login_host}/tenant-xyz"
       with self.subTest(cloud=cloud_env.value):
         with mock.patch.dict(
             os.environ,
@@ -60,26 +67,31 @@ class TokenManagerCloudEndpointsTest(unittest.TestCase):
               backoff=1,
           )
           try:
-            with mock.patch.object(
-                tm.session, "post", return_value=_mock_token_response()
-            ) as mock_post:
+            fake_app = _mock_msal_app(expected_authority)
+            with mock.patch(
+                "util.auth_manager.msal.ConfidentialClientApplication",
+                return_value=fake_app,
+            ) as mock_cca:
               tm.authenticate_all()
 
-            mock_post.assert_called_once()
-            called_url = mock_post.call_args.args[0]
-            called_data = mock_post.call_args.kwargs["data"]
+            mock_cca.assert_called_once()
+            self.assertEqual(mock_cca.call_args.args[0], "client-1")
             self.assertEqual(
-                called_url, profile.token_url_template.format("tenant-xyz")
+                mock_cca.call_args.kwargs["client_credential"], "secret-1"
             )
-            self.assertEqual(called_data["scope"], profile.graph_scope)
-            self.assertEqual(called_data["client_id"], "client-1")
-            self.assertEqual(called_data["client_secret"], "secret-1")
+            self.assertEqual(
+                mock_cca.call_args.kwargs["authority"], expected_authority
+            )
+            fake_app.acquire_token_for_client.assert_called_once_with(
+                scopes=[profile.graph_scope]
+            )
           finally:
             tm.close()
 
   def test_refresh_token_data_uses_active_cloud_token_url_and_scope(self):
     for cloud_env in CloudEnvironment:
       profile = CLOUD_PROFILES[cloud_env]
+      expected_authority = f"{profile.login_host}/tenant-xyz"
       with self.subTest(cloud=cloud_env.value):
         with mock.patch.dict(
             os.environ,
@@ -100,21 +112,21 @@ class TokenManagerCloudEndpointsTest(unittest.TestCase):
                 "expires_at": 0,
                 "client_id": "client-1",
             }
-            with mock.patch.object(
-                tm.session,
-                "post",
-                return_value=_mock_token_response(token="new-tok"),
-            ) as mock_post:
+            fake_app = _mock_msal_app(expected_authority, token="new-tok")
+            with mock.patch(
+                "util.auth_manager.msal.ConfidentialClientApplication",
+                return_value=fake_app,
+            ) as mock_cca:
               ok = tm.refresh_token_data(token_data)
 
             self.assertTrue(ok)
             self.assertEqual(token_data["token"], "new-tok")
-            called_url = mock_post.call_args.args[0]
-            called_data = mock_post.call_args.kwargs["data"]
             self.assertEqual(
-                called_url, profile.token_url_template.format("tenant-xyz")
+                mock_cca.call_args.kwargs["authority"], expected_authority
             )
-            self.assertEqual(called_data["scope"], profile.graph_scope)
+            fake_app.acquire_token_for_client.assert_called_once_with(
+                scopes=[profile.graph_scope]
+            )
           finally:
             tm.close()
 
@@ -164,11 +176,11 @@ class GetRelativeUrlCloudTest(unittest.TestCase):
 
 
 class ConnectorsCleanupTest(unittest.TestCase):
-  """Verifies duplicate commercial URL constants were removed from connectors."""
+  """Verifies connectors re-exports shared endpoint constants instead of duplicating them."""
 
   def test_no_duplicate_url_constants_on_connectors_module(self):
     for attr in ("TOKEN_URL_TEMPLATE", "GRAPH_BASE_URL", "GRAPH_BETA_URL"):
-      self.assertFalse(hasattr(connectors, attr), f"Unexpected {attr}")
+      self.assertIs(getattr(connectors, attr), getattr(constants, attr))
 
 
 if __name__ == "__main__":
