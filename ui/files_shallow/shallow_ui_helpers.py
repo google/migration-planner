@@ -1302,6 +1302,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
         backoff=config.backoff,
     ) as graph_manager:
       _apply_preflight_retry_policy(graph_manager.session)
+      _apply_preflight_retry_policy(graph_manager.token_session)
       _call_raising_throttling(
           lambda: graph_manager.authenticate_all(current_logger), _STAGE_SIGN_IN
       )
@@ -1333,6 +1334,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
         backoff=config.backoff,
     ) as cert_manager:
       _apply_preflight_retry_policy(cert_manager.session)
+      _apply_preflight_retry_policy(cert_manager.token_session)
       cert_manager.load_all_certificates(current_logger)
       log(f"Certificate check: requesting a certificate-based SharePoint token for {domain}...")
       _call_raising_throttling(

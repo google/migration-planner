@@ -59,6 +59,12 @@ _MAX_ERROR_CAUSES_CHECKED = 5
 _monotonic = time.monotonic
 
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30.0
+_TOKEN_CONNECT_TIMEOUT_SECONDS = 5.0
+# Retries of one token or metadata request after a connection error or an
+# HTTP 500, 502 or 504 answer. Longer outages are covered by the renewal
+# cooldown, so a renewal holds its lock for a bounded time.
+_TOKEN_REQUEST_RETRIES = 2
+_TOKEN_REQUEST_BACKOFF_FACTOR = 0.5
 _MSAL_LOGGER_NAME = "msal"
 _AUTHORITY_HOST = (
     urllib_parse.urlsplit(AUTHORITY_URL_TEMPLATE.format("tenant")).hostname or ""
@@ -258,7 +264,10 @@ class _SessionHttpClient:
     if kwargs.get("verify") is False:
       raise ValueError("Certificate verification must stay enabled.")
     if kwargs.get("timeout") is None:
-      kwargs["timeout"] = _TOKEN_REQUEST_TIMEOUT_SECONDS
+      kwargs["timeout"] = (
+          _TOKEN_CONNECT_TIMEOUT_SECONDS,
+          _TOKEN_REQUEST_TIMEOUT_SECONDS,
+      )
     kwargs["allow_redirects"] = False
     if params is not None:
       kwargs["params"] = params
@@ -295,9 +304,11 @@ class TokenManager:
   backoff: int
   token_queue: queue.Queue
   session: requests.Session
+  token_session: requests.Session
   tokens: list[dict[str, Any]]
   _client_secrets: dict[str, str]
-  _refresh_lock: threading.Lock
+  _renewal_locks: dict[Hashable, threading.Lock]
+  _renewal_locks_guard: threading.Lock
   _renewal_attempts: dict[Hashable, int]
   _consecutive_failed_renewals: dict[Hashable, int]
   _renewal_resume_at: dict[Hashable, float]
@@ -329,13 +340,15 @@ class TokenManager:
     self.backoff = backoff
     self.token_queue = queue.Queue()
     self.tokens = []
-    self._refresh_lock = threading.Lock()
+    self._renewal_locks = {}
+    self._renewal_locks_guard = threading.Lock()
     self._renewal_attempts = {}
     self._consecutive_failed_renewals = {}
     self._renewal_resume_at = {}
     self.session = self._create_retry_session()
+    self.token_session = self._create_token_session()
     # MSAL applications are created on first use, one per application ID.
-    self._msal_http_client = _SessionHttpClient(lambda: self.session)
+    self._msal_http_client = _SessionHttpClient(lambda: self.token_session)
     self._msal_applications = {}
     self._msal_lock = threading.Lock()
     self._closed = False
@@ -360,6 +373,7 @@ class TokenManager:
       self._last_error_responses.clear()
     self._msal_http_client.forget_response()
     self.session.close()
+    self.token_session.close()
 
   def __enter__(self) -> "TokenManager":
     """Safe execution environment initialization."""
@@ -392,6 +406,36 @@ class TokenManager:
     )
     session.mount("https://", adapter)
 
+    return session
+
+  def _create_token_session(self) -> requests.Session:
+    """Creates the session for Microsoft Entra ID token and metadata requests.
+
+    A request is retried at most _TOKEN_REQUEST_RETRIES times (and never more
+    often than self.retries), without waiting for a Retry-After delay, so a
+    renewal holds its lock for a bounded time. The last HTTP error answer is
+    returned instead of raised, so its status and Retry-After header reach the
+    renewal cooldown.
+    """
+    session = requests.Session()
+    session.adapters.pop("http://", None)
+    retries = Retry(
+        total=max(0, min(self.retries, _TOKEN_REQUEST_RETRIES)),
+        backoff_factor=_TOKEN_REQUEST_BACKOFF_FACTOR,
+        # HTTP 429 and 503 answers are returned at once; the renewal cooldown
+        # follows their Retry-After header.
+        status_forcelist=[500, 502, 504],
+        allowed_methods=["GET", "POST"],
+        respect_retry_after_header=False,
+        raise_on_status=False,
+    )
+    pool_size = len(self.apps) + 10
+    adapter = HTTPAdapter(
+        max_retries=retries,
+        pool_connections=pool_size,
+        pool_maxsize=pool_size,
+    )
+    session.mount("https://", adapter)
     return session
 
   def _client_credential(self, client_id: str) -> Any:
@@ -677,12 +721,23 @@ class TokenManager:
     """Identifies the token slot that renewal attempts are counted for."""
     return token_data["client_id"]
 
+  def _renewal_lock(self, token_data: dict[str, Any]) -> threading.Lock:
+    """Returns the lock that keeps one renewal of a token slot at a time.
+
+    Each slot key has its own lock, so a slow renewal for one application (or,
+    for SharePoint, one domain) does not hold up the others. The attempt
+    count and cooldown of a slot are written only under that slot's lock.
+    """
+    key = self._slot_key(token_data)
+    with self._renewal_locks_guard:
+      return self._renewal_locks.setdefault(key, threading.Lock())
+
   def _renewal_attempt_count(self, token_data: dict[str, Any]) -> int:
     """Returns how many renewal requests have finished for a token slot."""
     return self._renewal_attempts.get(self._slot_key(token_data), 0)
 
   def _record_renewal_attempt(self, token_data: dict[str, Any]) -> None:
-    """Counts one finished renewal request; the caller holds the lock."""
+    """Counts one finished renewal request; the caller holds the slot lock."""
     key = self._slot_key(token_data)
     self._renewal_attempts[key] = self._renewal_attempts.get(key, 0) + 1
 
@@ -702,7 +757,7 @@ class TokenManager:
   def _record_renewal_outcome(
       self, token_data: dict[str, Any], error: BaseException | None
   ) -> None:
-    """Updates the renewal cooldown of a slot; the caller holds the lock.
+    """Updates the renewal cooldown of a slot; the caller holds the slot lock.
 
     A renewal that issued a token clears the cooldown. Once
     _FAILED_RENEWALS_BEFORE_COOLDOWN consecutive requests issued no token, the
@@ -781,7 +836,9 @@ class TokenManager:
       (see renewal_retry_delay()), or when Stop was set.
     """
     attempts_before_wait = self._renewal_attempt_count(token_data)
-    with hold_lock_unless_stopped(self._refresh_lock, stop_event) as held:
+    with hold_lock_unless_stopped(
+        self._renewal_lock(token_data), stop_event
+    ) as held:
       if not held:
         return False
       if presented_token is not None:
@@ -800,10 +857,10 @@ class TokenManager:
   ) -> bool:
     """Requests a new token and stores it in the shared slot.
 
-    The caller holds self._refresh_lock, which keeps a single renewal in
-    progress at a time and makes this the only writer of the slot. Every
-    request that finishes is counted, so callers that waited on the lock can
-    tell how many requests their peers have already sent.
+    The caller holds the slot's renewal lock, which keeps a single renewal of
+    the slot in progress at a time and makes this the only writer of the slot.
+    Every request that finishes is counted, so callers that waited on the lock
+    can tell how many requests their peers have already sent.
     """
     client_id = token_data["client_id"]
     secret = self._client_secrets.get(client_id)
@@ -863,7 +920,9 @@ class TokenManager:
     # Critical check for herd mitigation using double-check serialization.
     if time.time() > token_data["expires_at"]:
       attempts_before_wait = self._renewal_attempt_count(token_data)
-      with hold_lock_unless_stopped(self._refresh_lock, stop_event) as held:
+      with hold_lock_unless_stopped(
+          self._renewal_lock(token_data), stop_event
+      ) as held:
         # Re-evaluate inside lock to detect if another thread just refreshed
         # it, or if peers already sent the requests for the waiting workers.
         if (

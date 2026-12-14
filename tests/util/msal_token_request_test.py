@@ -54,8 +54,8 @@ class _ScriptedEntra:
     self.metadata_requests = []
 
   def install(self, manager) -> "_ScriptedEntra":
-    manager.session.get = self.get
-    manager.session.post = self.post
+    manager.token_session.get = self.get
+    manager.token_session.post = self.post
     return self
 
   @staticmethod
@@ -115,9 +115,9 @@ class GraphTokenRequestTest(unittest.TestCase):
     self.assertEqual(request["data"]["grant_type"], "client_credentials")
     self.assertEqual(request["data"]["scope"], constants.GRAPH_DEFAULT_SCOPE)
     self.assertNotIn("Authorization", request["headers"])
-    self.assertEqual(request["timeout"], 30.0)
+    self.assertEqual(request["timeout"], (5.0, 30.0))
     self.assertFalse(request["allow_redirects"])
-    self.assertEqual(entra.metadata_requests[0]["timeout"], 30.0)
+    self.assertEqual(entra.metadata_requests[0]["timeout"], (5.0, 30.0))
     self.assertFalse(entra.metadata_requests[0]["allow_redirects"])
     self.assertNotIn("http://", self.manager.session.adapters)
     self.assertEqual(self.manager.tokens[0]["token"], "token-1")
@@ -521,6 +521,98 @@ class GraphTokenRequestTest(unittest.TestCase):
     self.assertIsNone(self.manager._msal_http_client.last_response())  # pylint: disable=protected-access
 
 
+class TokenSessionTest(unittest.TestCase):
+  """Token and metadata requests use their own session and retry policy."""
+
+  def _manager(self, retries: int) -> auth_manager.TokenManager:
+    manager = auth_manager.TokenManager(
+        tenant_id=TENANT_ID,
+        client_ids=[CLIENT_ID],
+        client_secrets=[CLIENT_SECRET],
+        concurrency=1,
+        retries=retries,
+        backoff=2,
+    )
+    self.addCleanup(manager.close)
+    return manager
+
+  @staticmethod
+  def _retry_policy(session: requests.Session):
+    return session.get_adapter(TOKEN_URL).max_retries
+
+  def test_token_session_retries_a_few_times_without_waiting_for_retry_after(
+      self,
+  ):
+    manager = self._manager(retries=30)
+
+    retry = self._retry_policy(manager.token_session)
+
+    self.assertEqual(
+        (
+            retry.total,
+            retry.backoff_factor,
+            sorted(retry.status_forcelist),
+            sorted(retry.allowed_methods),
+            retry.respect_retry_after_header,
+            retry.raise_on_status,
+        ),
+        (2, 0.5, [500, 502, 504], ["GET", "POST"], False, False),
+    )
+    self.assertNotIn("http://", manager.token_session.adapters)
+
+  def test_token_session_never_retries_more_than_configured(self):
+    for retries, expected in ((0, 0), (1, 1), (5, 2)):
+      with self.subTest(retries=retries):
+        manager = self._manager(retries=retries)
+
+        retry = self._retry_policy(manager.token_session)
+
+        self.assertEqual(retry.total, expected)
+
+  def test_data_session_keeps_the_configured_retries(self):
+    manager = self._manager(retries=30)
+
+    retry = self._retry_policy(manager.session)
+
+    self.assertEqual(retry.total, 30)
+    self.assertIsNot(manager.session, manager.token_session)
+
+  def test_sign_in_sends_no_request_through_the_data_session(self):
+    manager = self._manager(retries=1)
+    _ScriptedEntra([entra_fakes.token_response("token-1")]).install(manager)
+    manager.session.get = mock.Mock()
+    manager.session.post = mock.Mock()
+
+    manager.authenticate_all()
+
+    self.assertEqual(manager.tokens[0]["token"], "token-1")
+    manager.session.get.assert_not_called()
+    manager.session.post.assert_not_called()
+
+  def test_close_closes_both_sessions(self):
+    manager = self._manager(retries=1)
+
+    with mock.patch.object(manager.session, "close") as close_data, \
+        mock.patch.object(manager.token_session, "close") as close_token:
+      manager.close()
+
+    close_data.assert_called_once_with()
+    close_token.assert_called_once_with()
+
+  def test_certificate_token_session_keeps_retries_off(self):
+    manager = cert_token_manager.CertTokenManager(
+        tenant_id=TENANT_ID,
+        client_ids=[CLIENT_ID],
+        client_secrets=[CLIENT_SECRET],
+        retries=5,
+    )
+    self.addCleanup(manager.close)
+
+    retry = self._retry_policy(manager.token_session)
+
+    self.assertEqual(retry.total, 0)
+
+
 class SessionHttpClientTest(unittest.TestCase):
 
   def test_requests_use_the_current_session_and_keep_caller_timeout(self):
@@ -544,7 +636,7 @@ class SessionHttpClientTest(unittest.TestCase):
         "https://example.test/token",
         headers=None,
         data={"k": "v"},
-        timeout=30.0,
+        timeout=(5.0, 30.0),
         allow_redirects=False,
     )
     self.assertIs(client.last_response(), sessions[2].post.return_value)

@@ -52,6 +52,7 @@ class CertTokenManager(TokenManager):
         backoff=backoff,
     )
     self.retries = min(5, max(1, retries))
+    # Guards the creation of the per-domain token queues.
     self._lock = threading.Lock()
     self._domain_queues: Dict[str, queue.Queue] = {}
     # Private key objects stay in memory only; close() drops the references.
@@ -283,7 +284,9 @@ class CertTokenManager(TokenManager):
 
     if time.time() > token_data["expires_at"]:
       attempts_before_wait = self._renewal_attempt_count(token_data)
-      with hold_lock_unless_stopped(self._lock, stop_event) as held:
+      with hold_lock_unless_stopped(
+          self._renewal_lock(token_data), stop_event
+      ) as held:
         # Peers that sent the requests for the waiting workers have already
         # covered this checkout, whether or not a token was issued.
         if (
@@ -356,7 +359,9 @@ class CertTokenManager(TokenManager):
     """
     attempts_before_wait = self._renewal_attempt_count(token_data)
     try:
-      with hold_lock_unless_stopped(self._lock, stop_event) as held:
+      with hold_lock_unless_stopped(
+          self._renewal_lock(token_data), stop_event
+      ) as held:
         if not held:
           return False
         if presented_token is not None:

@@ -133,7 +133,7 @@ class ScopeValidatorTest(unittest.TestCase):
     fake_resp = entra_fakes.token_response(
         _make_jwt(["Reports.Read.All", "Mail.Send"])
     )
-    manager.session.post = mock.Mock(return_value=fake_resp)
+    manager.token_session.post = mock.Mock(return_value=fake_resp)
     entra_fakes.answer_metadata_requests(manager)
 
     logs = []

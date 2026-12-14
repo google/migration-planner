@@ -225,6 +225,13 @@ def _hold_first_request_until_peers_wait(
   return lock
 
 
+def _use_renewal_lock(test_case: unittest.TestCase, manager, lock) -> None:
+  """Makes every token slot of manager renew under lock for one test."""
+  patcher = mock.patch.object(manager, "_renewal_lock", return_value=lock)
+  patcher.start()
+  test_case.addCleanup(patcher.stop)
+
+
 def _run_workers(worker, count: int = WORKER_COUNT):
   """Runs worker(index) on count threads released together.
 
@@ -316,7 +323,7 @@ class _CoordinatedRefreshTestCase(unittest.TestCase):
         backoff=1,
     )
     self.addCleanup(self.manager.close)
-    self.manager.session.post = self.endpoint.post
+    self.manager.token_session.post = self.endpoint.post
     entra_fakes.answer_metadata_requests(self.manager)
     self.token_data = {
         "token": INITIAL_TOKEN,
@@ -436,8 +443,10 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
 
   def test_waiting_workers_share_follow_up_request_that_issued_no_token(self):
     self.endpoint.accepting = False
-    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
 
     def _worker(_index):
@@ -457,8 +466,10 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
 
   def test_waiting_workers_use_token_issued_by_follow_up_request(self):
     self.endpoint.unavailable_serials = frozenset({1})
-    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
 
     def _worker(_index):
@@ -499,8 +510,10 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     self.token_data["expires_at"] = time.time() - 1
     for _ in range(WORKER_COUNT):
       self.manager.token_queue.put(self.token_data)
-    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
 
     def _worker(_index):
@@ -525,10 +538,12 @@ class TokenManagerCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
         backoff=1,
     )
     self.addCleanup(manager.close)
-    manager.session.post = self.endpoint.post
+    manager.token_session.post = self.endpoint.post
     entra_fakes.answer_metadata_requests(manager)
-    manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, 2
+    _use_renewal_lock(
+        self,
+        manager,
+        _hold_first_request_until_peers_wait(self.endpoint, 2),
     )
     slots = [
         {
@@ -813,7 +828,7 @@ class TokenManagerStopTest(_CoordinatedRefreshTestCase):
     super().setUp()
     self.stop_event = threading.Event()
     self.lock = _WaiterCountingLock()
-    self.manager._refresh_lock = self.lock  # pylint: disable=protected-access
+    _use_renewal_lock(self, self.manager, self.lock)
 
   def _stop_while_waiting(self, target):
     self.lock.acquire()
@@ -919,8 +934,10 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
       self, _sleep, _uniform
   ):
     self.endpoint.unavailable_serials = frozenset({1})
-    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
     invoker = connectors.UrlInvoker(self.manager, 1, 1, 0, 0.0)
     session = _FakeGraphSession()
@@ -955,8 +972,10 @@ class WorkerCallersCoordinatedRefreshTest(_CoordinatedRefreshTestCase):
     clock = _install_fake_clock(self)
     sleep.side_effect = clock.advance
     self.endpoint.unavailable_serials = frozenset({1, 2})
-    self.manager._refresh_lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
     invoker = connectors.UrlInvoker(self.manager, 1, 1, 0, 0.0)
     session = _FakeGraphSession()
@@ -1216,8 +1235,10 @@ class CertTokenManagerCoordinatedRefreshTest(_CertTokenManagerTestCase):
 
   def test_waiting_workers_share_follow_up_request_that_issued_no_token(self):
     self.endpoint.accepting = False
-    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
     logs: list[str] = []
 
@@ -1239,8 +1260,10 @@ class CertTokenManagerCoordinatedRefreshTest(_CertTokenManagerTestCase):
 
   def test_waiting_workers_use_token_issued_by_follow_up_request(self):
     self.endpoint.unavailable_serials = frozenset({1})
-    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
 
     def _worker(_index):
@@ -1283,8 +1306,10 @@ class CertTokenManagerCoordinatedRefreshTest(_CertTokenManagerTestCase):
     for _ in range(WORKER_COUNT):
       domain_queue.put(self.token_data)
     self.manager._domain_queues[SHAREPOINT_DOMAIN] = domain_queue  # pylint: disable=protected-access
-    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, WORKER_COUNT - 1
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, WORKER_COUNT - 1),
     )
 
     def _worker(_index):
@@ -1300,8 +1325,10 @@ class CertTokenManagerCoordinatedRefreshTest(_CertTokenManagerTestCase):
 
   def test_waiting_worker_of_another_domain_asks_for_its_own_token(self):
     self.endpoint.accepting = False
-    self.manager._lock = _hold_first_request_until_peers_wait(  # pylint: disable=protected-access
-        self.endpoint, 2
+    _use_renewal_lock(
+        self,
+        self.manager,
+        _hold_first_request_until_peers_wait(self.endpoint, 2),
     )
     slots = [
         {
@@ -1381,7 +1408,7 @@ class CertTokenManagerCooldownAndStopTest(_CertTokenManagerTestCase):
 
   def _stop_while_waiting(self, target):
     lock = _WaiterCountingLock()
-    self.manager._lock = lock  # pylint: disable=protected-access
+    _use_renewal_lock(self, self.manager, lock)
     lock.acquire()
     self.addCleanup(lock.release)
     thread, results = _start_thread(target)
@@ -1500,6 +1527,106 @@ class CertTokenManagerCooldownAndStopTest(_CertTokenManagerTestCase):
     self.assertEqual(results, [self.token_data])
     self.assertEqual(self.token_data["token"], INITIAL_TOKEN)
     self.assertEqual(self.endpoint.request_count, 0)
+
+
+class PerSlotRenewalLockTest(_CoordinatedRefreshTestCase):
+  """Each token slot key renews under its own lock."""
+
+  def test_slots_share_a_lock_only_with_the_same_application(self):
+    same_application = dict(self.token_data)
+    other_application = dict(self.token_data, client_id=OTHER_CLIENT_ID)
+
+    lock = self.manager._renewal_lock(self.token_data)  # pylint: disable=protected-access
+
+    self.assertIs(self.manager._renewal_lock(same_application), lock)  # pylint: disable=protected-access
+    self.assertIsNot(self.manager._renewal_lock(other_application), lock)  # pylint: disable=protected-access
+
+  def test_renewal_of_one_application_does_not_wait_for_another(self):
+    manager = auth_manager.TokenManager(
+        tenant_id=TENANT_ID,
+        client_ids=[CLIENT_ID, OTHER_CLIENT_ID],
+        client_secrets=[CLIENT_SECRET, CLIENT_SECRET],
+        concurrency=1,
+        retries=3,
+        backoff=1,
+    )
+    self.addCleanup(manager.close)
+    manager.token_session.post = self.endpoint.post
+    entra_fakes.answer_metadata_requests(manager)
+    first_in_request = threading.Event()
+    second_done = threading.Event()
+
+    def _hold_first_request():
+      first_in_request.set()
+      return second_done.wait(JOIN_TIMEOUT_SECONDS)
+
+    self.endpoint.first_request_hold = _hold_first_request
+    first_slot, second_slot = (
+        {
+            "token": INITIAL_TOKEN,
+            "expires_at": time.time() + 3600,
+            "client_id": client_id,
+        }
+        for client_id in (CLIENT_ID, OTHER_CLIENT_ID)
+    )
+    thread, first_results = _start_thread(
+        lambda: manager.refresh_token_data(
+            first_slot, presented_token=INITIAL_TOKEN
+        )
+    )
+    self.assertTrue(first_in_request.wait(JOIN_TIMEOUT_SECONDS))
+
+    second_renewed = manager.refresh_token_data(
+        second_slot, presented_token=INITIAL_TOKEN
+    )
+    second_done.set()
+    thread.join(timeout=JOIN_TIMEOUT_SECONDS)
+
+    self.assertTrue(second_renewed)
+    self.assertEqual(first_results, [True])
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(self.endpoint.peak_in_flight, 2)
+
+
+class CertPerSlotRenewalLockTest(_CertTokenManagerTestCase):
+  """Each SharePoint domain renews under its own lock."""
+
+  def test_slots_share_a_lock_only_with_the_same_domain(self):
+    same_domain = dict(self.token_data)
+    other_domain = dict(self.token_data, domain=OTHER_SHAREPOINT_DOMAIN)
+
+    lock = self.manager._renewal_lock(self.token_data)  # pylint: disable=protected-access
+
+    self.assertIs(self.manager._renewal_lock(same_domain), lock)  # pylint: disable=protected-access
+    self.assertIsNot(self.manager._renewal_lock(other_domain), lock)  # pylint: disable=protected-access
+
+  def test_renewal_for_one_domain_does_not_wait_for_another(self):
+    first_in_request = threading.Event()
+    second_done = threading.Event()
+
+    def _hold_first_request():
+      first_in_request.set()
+      return second_done.wait(JOIN_TIMEOUT_SECONDS)
+
+    self.endpoint.first_request_hold = _hold_first_request
+    other_slot = dict(self.token_data, domain=OTHER_SHAREPOINT_DOMAIN)
+    thread, first_results = _start_thread(
+        lambda: self.manager.refresh_token_data(
+            self.token_data, presented_token=INITIAL_TOKEN
+        )
+    )
+    self.assertTrue(first_in_request.wait(JOIN_TIMEOUT_SECONDS))
+
+    second_renewed = self.manager.refresh_token_data(
+        other_slot, presented_token=INITIAL_TOKEN
+    )
+    second_done.set()
+    thread.join(timeout=JOIN_TIMEOUT_SECONDS)
+
+    self.assertTrue(second_renewed)
+    self.assertEqual(first_results, [True])
+    self.assertTrue(self.endpoint.first_request_hold_released)
+    self.assertEqual(self.endpoint.peak_in_flight, 2)
 
 
 class StopEventPassThroughTest(unittest.TestCase):
