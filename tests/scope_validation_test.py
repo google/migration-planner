@@ -17,6 +17,7 @@
 import base64
 import json
 import pathlib
+import threading
 import unittest
 from unittest import mock
 
@@ -158,17 +159,12 @@ class AuthRetryCapTest(unittest.TestCase):
   def _make_invoker(self):
     tm = mock.Mock()
     tm.retries = 5
+    tm.renewal_retry_delay.return_value = 0.0
     return connectors.UrlInvoker(tm, 1, 1, 0, 0.0), tm
 
-  @mock.patch("util.connectors.time.sleep", return_value=None)
-  def test_401_aborts_immediately_when_refresh_fails(self, _mock_sleep):
-    invoker, tm = self._make_invoker()
-    tm.refresh_token_data.return_value = False
-
+  def _run_401_batch(self, invoker, tm, stop_event=None):
     session = mock.Mock()
-    resp_401 = mock.Mock(status_code=401, text="Unauthorized")
-    session.post.return_value = resp_401
-
+    session.post.return_value = mock.Mock(status_code=401, text="Unauthorized")
     logs = []
     invoker.execute_batch_request(
         session=session,
@@ -177,11 +173,104 @@ class AuthRetryCapTest(unittest.TestCase):
         token_data={"token": "expired", "client_id": "cid"},
         requests_payload=[{"id": "1", "method": "GET", "url": "/users"}],
         logger=logs.append,
-        context="test_revoked",
+        stop_event=stop_event,
+        context="test_renewal",
     )
+    return session, logs
+
+  @staticmethod
+  def _back_off_waits(mock_sleep):
+    return [c.args[0] for c in mock_sleep.call_args_list if c.args[0] > 0]
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_401_keeps_items_and_backs_off_when_refresh_fails(
+      self, mock_sleep, _uniform
+  ):
+    invoker, tm = self._make_invoker()
+    tm.refresh_token_data.return_value = False
+
+    session, logs = self._run_401_batch(invoker, tm)
+
+    # Initial attempt + MAX_AUTH_RETRIES attempts after a back-off each.
+    self.assertEqual(session.post.call_count, connectors.MAX_AUTH_RETRIES + 1)
+    self.assertEqual(
+        tm.refresh_token_data.call_count, connectors.MAX_AUTH_RETRIES
+    )
+    self.assertEqual(self._back_off_waits(mock_sleep), [2.0, 4.0, 8.0])
+    retry_lines = [m for m in logs if "Retrying 1 pending request(s)" in m]
+    self.assertEqual(len(retry_lines), connectors.MAX_AUTH_RETRIES)
+    self.assertTrue(any("persisted after" in msg.lower() for msg in logs))
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_401_back_off_waits_for_a_longer_renewal_cooldown(
+      self, mock_sleep, _uniform
+  ):
+    invoker, tm = self._make_invoker()
+    tm.refresh_token_data.return_value = False
+    tm.renewal_retry_delay.return_value = 45.0
+
+    self._run_401_batch(invoker, tm)
+
+    self.assertEqual(self._back_off_waits(mock_sleep), [45.0, 45.0, 45.0])
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_401_ends_without_back_off_when_stop_is_set_during_refresh(
+      self, _mock_sleep, _uniform
+  ):
+    invoker, tm = self._make_invoker()
+    stop_event = threading.Event()
+
+    def _refresh(*_args, **_kwargs):
+      stop_event.set()
+      return False
+
+    tm.refresh_token_data.side_effect = _refresh
+
+    session, logs = self._run_401_batch(invoker, tm, stop_event)
+
     self.assertEqual(session.post.call_count, 1)
-    self.assertEqual(tm.refresh_token_data.call_count, 1)
-    self.assertTrue(any("aborting batch" in msg.lower() for msg in logs))
+    self.assertIs(
+        tm.refresh_token_data.call_args.kwargs["stop_event"], stop_event
+    )
+    self.assertFalse(any("Retrying 1 pending" in msg for msg in logs))
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_401_ends_when_stop_is_set_during_back_off(
+      self, _mock_sleep, _uniform
+  ):
+    invoker, tm = self._make_invoker()
+    tm.refresh_token_data.return_value = False
+    stop_event = mock.Mock()
+    stop_event.is_set.return_value = False
+    stop_event.wait.return_value = True
+
+    session, _ = self._run_401_batch(invoker, tm, stop_event)
+
+    self.assertEqual(session.post.call_count, 1)
+    stop_event.wait.assert_called_once_with(timeout=2.0)
+
+  @mock.patch("util.connectors.random.uniform", return_value=0.0)
+  @mock.patch("util.connectors.time.sleep", return_value=None)
+  def test_401_back_off_waits_on_stop_event_when_stop_is_not_set(
+      self, _mock_sleep, _uniform
+  ):
+    invoker, tm = self._make_invoker()
+    tm.refresh_token_data.return_value = False
+    stop_event = mock.Mock()
+    stop_event.is_set.return_value = False
+    stop_event.wait.return_value = False
+
+    session, _ = self._run_401_batch(invoker, tm, stop_event)
+
+    self.assertEqual(session.post.call_count, connectors.MAX_AUTH_RETRIES + 1)
+    self.assertEqual(
+        stop_event.wait.call_args_list,
+        [mock.call(timeout=2.0), mock.call(timeout=4.0), mock.call(timeout=8.0)],
+    )
 
   @mock.patch("util.connectors.time.sleep", return_value=None)
   def test_401_stops_after_max_auth_retries_even_if_refresh_succeeds(

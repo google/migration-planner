@@ -14,8 +14,10 @@
 
 """Decoupled OAuth2 credential rotation and token validation handlers."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+import contextlib
 import logging
+import math
 import queue
 import re
 import threading
@@ -39,6 +41,22 @@ logger = logging.getLogger(__name__)
 # Token requests sent for one group of workers that wait on the same renewal:
 # the request they waited on, plus one follow-up.
 _REQUESTS_PER_WAITING_GROUP = 2
+
+# After this many consecutive renewal requests for one token slot issued no
+# token, further requests for that slot wait for a cooldown. This leaves the
+# request a waiting group shares and its follow-up unchanged.
+_FAILED_RENEWALS_BEFORE_COOLDOWN = _REQUESTS_PER_WAITING_GROUP
+_RENEWAL_COOLDOWN_BASE_SECONDS = 2.0
+_RENEWAL_COOLDOWN_MAX_SECONDS = 60.0
+# Largest exponent used when the cooldown doubles, so it stays bounded.
+_RENEWAL_COOLDOWN_MAX_DOUBLINGS = 6
+# How often a worker waiting for a renewal lock checks whether Stop was set.
+_STOP_POLL_SECONDS = 0.25
+# How many chained causes are checked for a Retry-After header.
+_MAX_ERROR_CAUSES_CHECKED = 5
+
+# Clock used for renewal cooldowns. Tests replace it to move time forward.
+_monotonic = time.monotonic
 
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30.0
 _MSAL_LOGGER_NAME = "msal"
@@ -70,6 +88,68 @@ def _describe_request_outcome(error: Exception) -> str:
       return formatted
   cause = redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
   return redactor.truncate(cause)
+
+
+def _retry_after_seconds(error: BaseException | None) -> float:
+  """Returns the Retry-After delay attached to a failed token request.
+
+  The error and the errors it was raised from are checked for a response with
+  a Retry-After header. Only a finite, non-negative number of seconds is used,
+  capped at _RENEWAL_COOLDOWN_MAX_SECONDS.
+
+  Args:
+    error: Error raised by the token request.
+
+  Returns:
+    The delay in seconds, or 0.0 when no usable header is attached.
+  """
+  for _ in range(_MAX_ERROR_CAUSES_CHECKED):
+    if error is None:
+      break
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    if isinstance(headers, Mapping):
+      for name, value in headers.items():
+        if str(name).lower() != "retry-after":
+          continue
+        try:
+          seconds = float(value)
+        except (TypeError, ValueError):
+          return 0.0
+        if not math.isfinite(seconds) or seconds < 0:
+          return 0.0
+        return min(seconds, _RENEWAL_COOLDOWN_MAX_SECONDS)
+    error = error.__cause__
+  return 0.0
+
+
+@contextlib.contextmanager
+def hold_lock_unless_stopped(
+    lock: Any, stop_event: threading.Event | None
+) -> Iterator[bool]:
+  """Holds lock while the body runs, and stops waiting once Stop is set.
+
+  Args:
+    lock: Lock to acquire. With a stop_event it must support
+      acquire(timeout=...) and release().
+    stop_event: Event that is set when the user stops the scan. When None, the
+      lock is acquired without a timeout.
+
+  Yields:
+    True when the lock is held and Stop is not set. False when Stop was set,
+    either while waiting (the lock is then not held) or after acquiring it.
+  """
+  if stop_event is None:
+    with lock:
+      yield True
+    return
+  while not lock.acquire(timeout=_STOP_POLL_SECONDS):
+    if stop_event.is_set():
+      yield False
+      return
+  try:
+    yield not stop_event.is_set()
+  finally:
+    lock.release()
 
 
 def _is_error_response(response: Any) -> bool:
@@ -219,6 +299,8 @@ class TokenManager:
   _client_secrets: dict[str, str]
   _refresh_lock: threading.Lock
   _renewal_attempts: dict[Hashable, int]
+  _consecutive_failed_renewals: dict[Hashable, int]
+  _renewal_resume_at: dict[Hashable, float]
   _msal_http_client: _SessionHttpClient
   _msal_applications: dict[str, msal.ConfidentialClientApplication]
   _msal_lock: threading.Lock
@@ -249,6 +331,8 @@ class TokenManager:
     self.tokens = []
     self._refresh_lock = threading.Lock()
     self._renewal_attempts = {}
+    self._consecutive_failed_renewals = {}
+    self._renewal_resume_at = {}
     self.session = self._create_retry_session()
     # MSAL applications are created on first use, one per application ID.
     self._msal_http_client = _SessionHttpClient(lambda: self.session)
@@ -615,12 +699,65 @@ class TokenManager:
     finished = self._renewal_attempt_count(token_data) - attempts_before_wait
     return finished >= _REQUESTS_PER_WAITING_GROUP
 
+  def _record_renewal_outcome(
+      self, token_data: dict[str, Any], error: BaseException | None
+  ) -> None:
+    """Updates the renewal cooldown of a slot; the caller holds the lock.
+
+    A renewal that issued a token clears the cooldown. Once
+    _FAILED_RENEWALS_BEFORE_COOLDOWN consecutive requests issued no token, the
+    next request waits for a cooldown that starts at
+    _RENEWAL_COOLDOWN_BASE_SECONDS and doubles with each further failure, up
+    to _RENEWAL_COOLDOWN_MAX_SECONDS. A longer Retry-After delay sent by
+    Microsoft Entra ID is used instead.
+
+    Args:
+      token_data: Token slot the request was sent for.
+      error: Error raised by the request, or None when a token was issued.
+    """
+    key = self._slot_key(token_data)
+    if error is None:
+      self._consecutive_failed_renewals.pop(key, None)
+      self._renewal_resume_at.pop(key, None)
+      return
+    failures = self._consecutive_failed_renewals.get(key, 0) + 1
+    self._consecutive_failed_renewals[key] = failures
+    cooldown = 0.0
+    if failures >= _FAILED_RENEWALS_BEFORE_COOLDOWN:
+      doublings = min(
+          failures - _FAILED_RENEWALS_BEFORE_COOLDOWN,
+          _RENEWAL_COOLDOWN_MAX_DOUBLINGS,
+      )
+      cooldown = min(
+          _RENEWAL_COOLDOWN_BASE_SECONDS * 2**doublings,
+          _RENEWAL_COOLDOWN_MAX_SECONDS,
+      )
+    cooldown = max(cooldown, _retry_after_seconds(error))
+    if cooldown > 0:
+      self._renewal_resume_at[key] = _monotonic() + cooldown
+
+  def renewal_retry_delay(self, token_data: dict[str, Any]) -> float:
+    """Returns how long renewals for a token slot wait after failed requests.
+
+    Args:
+      token_data: Token slot to check.
+
+    Returns:
+      Seconds until a renewal request can be sent for the slot again, or 0.0
+      when requests can be sent now.
+    """
+    resume_at = self._renewal_resume_at.get(self._slot_key(token_data))
+    if resume_at is None:
+      return 0.0
+    return max(0.0, resume_at - _monotonic())
+
   def refresh_token_data(
       self,
       token_data: dict[str, Any],
       current_logger: Callable[[str], None] | None = None,
       *,
       presented_token: str | None = None,
+      stop_event: threading.Event | None = None,
   ) -> bool:    # backward compatibility
     """Renews the shared token once per presented credential.
 
@@ -634,17 +771,26 @@ class TokenManager:
         one waiting worker sends a follow-up request; when that issues no
         token either, the remaining waiting workers share the outcome and
         send no further request. When omitted, the token is always renewed.
+      stop_event: Event that is set when the user stops the scan. Once it is
+        set, a caller waiting for the renewal lock returns without sending a
+        request.
 
     Returns:
-      True when the slot holds a token newer than the presented one.
+      True when the slot holds a token newer than the presented one. False
+      when no token was issued, when renewals for the slot are in a cooldown
+      (see renewal_retry_delay()), or when Stop was set.
     """
     attempts_before_wait = self._renewal_attempt_count(token_data)
-    with self._refresh_lock:
+    with hold_lock_unless_stopped(self._refresh_lock, stop_event) as held:
+      if not held:
+        return False
       if presented_token is not None:
         if token_data["token"] != presented_token:
           return True
         if self._waiting_group_has_asked(token_data, attempts_before_wait):
           return False
+      if self.renewal_retry_delay(token_data) > 0:
+        return False
       return self._renew_token_locked(token_data, current_logger)
 
   def _renew_token_locked(
@@ -676,8 +822,10 @@ class TokenManager:
           token=new_token,
           expires_at=time.time() + int(expires_in) - 900,
       )
+      self._record_renewal_outcome(token_data, None)
       return True
     except Exception as error:
+      self._record_renewal_outcome(token_data, error)
       self.log_msg(
           "error",
           f"Token refresh did not complete for App {client_id[:5]}...: "
@@ -688,8 +836,23 @@ class TokenManager:
     finally:
       self._record_renewal_attempt(token_data)
 
-  def get_valid_token_slot(self, current_logger: Callable[[str], None] = None) -> dict[str, Any]:       # backward compatibility
-    """Yields ready-to-use token, preventing herd stampedes on concurrent expiry."""
+  def get_valid_token_slot(
+      self,
+      current_logger: Callable[[str], None] = None,
+      *,
+      stop_event: threading.Event | None = None,
+  ) -> dict[str, Any]:       # backward compatibility
+    """Yields ready-to-use token, preventing herd stampedes on concurrent expiry.
+
+    Args:
+      current_logger: Optional callback that also receives log messages.
+      stop_event: Event that is set when the user stops the scan. Once it is
+        set, a caller waiting for the renewal lock gets the slot back without
+        a renewal.
+
+    Returns:
+      A checked-out token slot. Return it with return_token_slot().
+    """
     if not self.tokens and self.token_queue.empty():
       raise RuntimeError(
           "No authenticated token slots available. Call authenticate_all()"
@@ -700,14 +863,16 @@ class TokenManager:
     # Critical check for herd mitigation using double-check serialization.
     if time.time() > token_data["expires_at"]:
       attempts_before_wait = self._renewal_attempt_count(token_data)
-      with self._refresh_lock:
+      with hold_lock_unless_stopped(self._refresh_lock, stop_event) as held:
         # Re-evaluate inside lock to detect if another thread just refreshed
         # it, or if peers already sent the requests for the waiting workers.
         if (
-            time.time() > token_data["expires_at"]
+            held
+            and time.time() > token_data["expires_at"]
             and not self._waiting_group_has_asked(
                 token_data, attempts_before_wait
             )
+            and self.renewal_retry_delay(token_data) == 0
         ):
           self.log_msg("warning", f"Token expiring for App {token_data['client_id'][:5]}... triggering serial refresh.", current_logger)
           if self._renew_token_locked(token_data):

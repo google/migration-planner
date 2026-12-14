@@ -172,7 +172,7 @@ class GraphBatchClient:
                   f"Batch individual items failed auth in {context}. Performing inline refresh."
               )
               token_manager.refresh_token_data(
-                  token_data, presented_token=sent_token
+                  token_data, presented_token=sent_token, stop_event=stop_event
               )
 
             if retry_after_delay > 0 and use_msft_backoff:
@@ -208,7 +208,7 @@ class GraphBatchClient:
             break
           self._log("Outer Batch 401 Unauthorized. Attempting refresh...")
           token_manager.refresh_token_data(
-              token_data, presented_token=sent_token
+              token_data, presented_token=sent_token, stop_event=stop_event
           )
           if _sleep(default_backoff):
             break
