@@ -963,6 +963,104 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
       self.assertEqual(session.get.call_count, 1)
       self.assertIn("contoso.sharepoint.com:/sites/Valid", session.get.call_args.args[0])
 
+  def test_unfollowed_redirects_return_response_instead_of_raising(self):
+    session = security_validators.AllowlistedSession(cloud="commercial")
+    self.addCleanup(session.close)
+    seen_urls = []
+
+    def fake_send(_adapter, request, **kwargs):
+      del kwargs
+      seen_urls.append(request.url)
+      resp = _make_response(
+          307,
+          request.url,
+          headers={"Location": "https://evil.com/steal"},
+          body=b"",
+      )
+      resp.request = request
+      return resp
+
+    with mock.patch.object(HTTPAdapter, "send", new=fake_send):
+      resp = session.post(
+          "https://login.microsoftonline.com/tenant/oauth2/v2.0/token",
+          allow_redirects=False,
+      )
+      self.assertEqual(resp.status_code, 307)
+      self.assertIsNone(resp.next)
+      self.assertEqual(len(seen_urls), 1)
+
+      # MSAL _SessionHttpClient receives the 307 and preserves response snapshot.
+      msal_client = auth_manager._SessionHttpClient(  # pylint: disable=protected-access
+          lambda: session, allowed_host="login.microsoftonline.com"
+      )
+      with self.assertRaises(requests.exceptions.HTTPError) as ctx:
+        msal_client.post(
+            "https://login.microsoftonline.com/tenant/oauth2/v2.0/token",
+            data={"grant_type": "client_credentials"},
+        )
+      self.assertEqual(ctx.exception.response.status_code, 307)
+      self.assertEqual(msal_client.last_response().status_code, 307)
+
+      # SpRestConnector receives the unfollowed 302 cleanly (not DisallowedHostError).
+      token_mgr = mock.Mock()
+      token_mgr.get_session.return_value = session
+      token_mgr.get_valid_token_slot.return_value = {
+          "token": "sp-token",
+          "client_id": "cid",
+          "domain": "contoso.sharepoint.com",
+      }
+      connector = sp_rest_connector.SpRestConnector(token_mgr, max_retries=1)
+      with self.assertRaises(RuntimeError) as sp_ctx:
+        connector.get_item_counts(
+            "https://contoso.sharepoint.com/sites/Finance",
+            "https://contoso.sharepoint.com/sites/Finance/Shared Documents",
+        )
+      self.assertIn("HTTP 307", str(sp_ctx.exception))
+
+      # Following redirects remains blocked for disallowed hosts.
+      with self.assertRaises(security_validators.DisallowedHostError):
+        session.get(
+            "https://graph.microsoft.com/v1.0/users",
+            allow_redirects=True,
+        )
+
+  def test_shallow_estimator_validates_urls_and_strips_443_on_preauth(self):
+    from estimators.files_shallow import shallow_file_estimator  # pylint: disable=g-import-not-at-top
+
+    session = security_validators.AllowlistedSession(cloud="commercial")
+    self.addCleanup(session.close)
+    cert_mgr = mock.Mock()
+    cert_mgr.get_session.return_value = session
+
+    estimator = object.__new__(shallow_file_estimator.ShallowFileEstimator)
+    estimator.cert_token_manager = cert_mgr
+    estimator.logger = lambda _m: None
+    estimator.is_hard_stop_requested = lambda: False
+    estimator.id_to_display = {
+        "site_ok": "https://Contoso.SharePoint.COM:443/sites/Finance",
+        "d_ok": "https://contoso.sharepoint.com:443/sites/Finance/Shared Documents",
+        "d_http": "http://contoso.sharepoint.com/sites/Finance/Legacy",
+        "site_bad": "http://evil.com/sites/Bad",
+        "d_bad": "https://evil.com/sites/Bad/Docs",
+    }
+    metrics = {"siteMetrics": {"site_ok": {}, "site_bad": {}}}
+    failures = []
+
+    targets = estimator._build_library_targets(  # pylint: disable=protected-access
+        metrics,
+        {"site_ok": ["d_ok", "d_http"], "site_bad": ["d_bad"]},
+        {},
+        failures,
+    )
+    self.assertEqual([t.drive_id for t in targets], ["d_ok"])
+    self.assertEqual(len(failures), 2)
+
+    sp_connector = mock.Mock(cert_token_manager=cert_mgr)
+    estimator._pre_authenticate_domains(targets, sp_connector)  # pylint: disable=protected-access
+    cert_mgr.ensure_domain_authenticated.assert_called_once_with(
+        "contoso.sharepoint.com", estimator.logger
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from estimators.file_estimator import FileEstimator
+from util import security_validators
 from util.connectors import UrlInvoker
 from util.enums import FailureType, ResourceType
 from util.files_shallow.cert_token_manager import CertTokenManager
@@ -193,6 +194,12 @@ class ShallowFileEstimator(FileEstimator):
         s_data.setdefault("versionsCorpusSize", 0)
         s_data.setdefault("versionsEstimatedFileCount", 0)
 
+  @staticmethod
+  def _host_policy(cert_token_manager: Any) -> Any:
+    get_session = getattr(cert_token_manager, "get_session", None)
+    session = get_session() if callable(get_session) else None
+    return getattr(session, "cloud_host_policy", None)
+
   def _build_library_targets(
       self,
       metrics: Dict[str, Any],
@@ -206,6 +213,7 @@ class ShallowFileEstimator(FileEstimator):
     filtering, so Shallow and Deep scans operate on an identical library set.
     """
     targets: List[LibraryTarget] = []
+    policy = self._host_policy(self.cert_token_manager)
 
     for owning_site_id, drive_ids in subsite_to_drives.items():
       top_level_site_id = subsite_to_top_level_site.get(
@@ -214,26 +222,35 @@ class ShallowFileEstimator(FileEstimator):
       if top_level_site_id not in metrics["siteMetrics"]:
         continue
 
-      web_base_url = self.id_to_display.get(owning_site_id, "")
-      if not web_base_url.startswith("http"):
+      raw_web_url = self.id_to_display.get(owning_site_id, "")
+      try:
+        web_base_url = security_validators.validate_sharepoint_url(
+            raw_web_url, policy=policy
+        )
+      except ValueError:
         failures.append({
             "type": FailureType.NOT_FOUND.name,
             "statusCode": None,
             "message": (
-                f"Skipping site {owning_site_id}: no resolvable web URL for "
-                "SharePoint REST addressing."
+                f"Skipping site {owning_site_id}: no valid SharePoint HTTPS"
+                " web URL for SharePoint REST addressing."
             ),
         })
         continue
 
       for drive_id in drive_ids:
-        library_url = self.id_to_display.get(drive_id, "")
-        if not library_url.startswith("http"):
+        raw_library_url = self.id_to_display.get(drive_id, "")
+        try:
+          library_url = security_validators.validate_sharepoint_url(
+              raw_library_url, policy=policy
+          )
+        except ValueError:
           failures.append({
               "type": FailureType.NOT_FOUND.name,
               "statusCode": None,
               "message": (
-                  f"Skipping document library {drive_id}: no resolvable URL."
+                  f"Skipping document library {drive_id}: no valid SharePoint"
+                  " HTTPS URL."
               ),
           })
           continue
@@ -254,11 +271,15 @@ class ShallowFileEstimator(FileEstimator):
       self, targets: List[LibraryTarget], sp_connector: SpRestConnector
   ) -> None:
     """Pre-authenticates unique SharePoint domains before launching workers."""
+    policy = self._host_policy(sp_connector.cert_token_manager)
     domains = set()
     for target in targets:
-      parsed = urlparse(target.web_base_url)
-      if parsed.netloc:
-        domains.add(parsed.netloc)
+      validated = security_validators.validate_sharepoint_url(
+          target.web_base_url, policy=policy
+      )
+      hostname = (urlparse(validated).hostname or "").lower()
+      if hostname:
+        domains.add(hostname)
 
     for domain in sorted(domains):
       if self.is_hard_stop_requested():
