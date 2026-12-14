@@ -28,6 +28,7 @@ from util.enums import FailureType
 from util import local_storage
 from util.monitoring import ResourceMonitor
 from util.scope_validator import TEARDOWN_REMINDER
+from util.scope_validator import PermissionsNotConfirmedError
 from util.utils import ScanConfig
 from util.constants import *
 from util import csv_utils
@@ -1620,10 +1621,20 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       self._last_scan_mode = provenance.SCAN_MODE_LIVE
 
       # 2. Authentication
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
       manager = self._authenticate_if_needed(config)
 
       self.factory = EstimatorFactory(
-          config, manager, None, self.log_msg, self.stop_scan_event, None
+          config,
+          manager,
+          None,
+          self.log_msg,
+          self.stop_scan_event,
+          None,
+          confirm_overprivileged=self._confirm_overprivileged,
       )
 
       # 3. User Discovery
@@ -1651,6 +1662,11 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           start_time,
       )
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
       run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
@@ -1768,6 +1784,7 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           self.log_msg,
           required_scopes=required_scopes,
           allowed_scopes=allowed_scopes,
+          confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
       )
       self.log_msg(
           "Heuristics mode active: skipping Graph user discovery "
@@ -1796,6 +1813,7 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         self.log_msg,
         required_scopes=required_scopes,
         allowed_scopes=allowed_scopes,
+        confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
     )
 
     self.ui_update("user_discovery", status="Fetching...", count=0)

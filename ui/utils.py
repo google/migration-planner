@@ -9,6 +9,102 @@ from util import provenance
 from util import run_logger
 from util.constants import *
 
+_CONFIRM_POLL_SECONDS = 0.1
+
+
+def make_overprivilege_confirmer(root, stop_event=None, ask=None):
+  """Returns a callback that asks whether to continue with extra app permissions.
+
+  The callback has the signature the token managers expect:
+  confirm(client_id, roles) -> bool. Build one per scan run and pass it to
+  every sign-in of that run.
+
+  Scans run on worker threads, so the dialog is scheduled on the Tk main thread
+  with root.after() and the worker waits for the answer. An application is
+  asked again only when a later sign-in reports permissions that were not in a
+  question already answered with Yes; a No is remembered for the whole run.
+
+  Args:
+    root: Tk widget that owns the dialog and provides after().
+    stop_event: Event that is set when the user stops the scan. While it is
+      set the callback answers False without waiting for the dialog.
+    ask: Dialog function with the signature of messagebox.askyesno. Tests
+      pass their own so that no display is needed.
+  """
+  ask_fn = ask if ask is not None else messagebox.askyesno
+  lock = threading.Lock()
+  approved_roles = {}
+  declined_clients = set()
+
+  def _stopped():
+    return stop_event is not None and stop_event.is_set()
+
+  def _show_dialog(client_id, roles):
+    role_lines = "\n".join(f"  \u2022 {role}" for role in sorted(roles))
+    return bool(
+        ask_fn(
+            title="Extra App Permissions",
+            message=(
+                f"App {str(client_id)[:5]}... has permissions that this scan"
+                f" does not need:\n\n{role_lines}\n\n"
+                "A dedicated App Registration for each workload, with only the"
+                " required permissions, is recommended.\n\n"
+                "Continue the scan with these permissions?"
+            ),
+            icon="warning",
+            default="no",
+            parent=root,
+        )
+    )
+
+  def _ask_on_ui_thread(client_id, roles):
+    if threading.current_thread() is threading.main_thread():
+      return _show_dialog(client_id, roles)
+    answered = threading.Event()
+    answers = []
+
+    def _run_dialog():
+      try:
+        answers.append(_show_dialog(client_id, roles))
+      except Exception as error:  # pylint: disable=broad-except
+        run_logger.log(f"Permission confirmation dialog failed: {error}")
+        answers.append(False)
+      finally:
+        answered.set()
+
+    try:
+      root.after(0, _run_dialog)
+    except Exception as error:  # pylint: disable=broad-except
+      # The window is gone, so nobody can answer.
+      run_logger.log(f"Permission confirmation could not be shown: {error}")
+      return False
+    while not answered.wait(_CONFIRM_POLL_SECONDS):
+      if _stopped():
+        return False
+    return bool(answers and answers[0])
+
+  def confirm(client_id, roles):
+    flagged = set(roles or ())
+    if not flagged:
+      return True
+    # The lock keeps one dialog open at a time and makes the answer visible
+    # to sign-ins waiting on other threads.
+    with lock:
+      if client_id in declined_clients:
+        return False
+      new_roles = flagged - approved_roles.get(client_id, set())
+      if not new_roles:
+        return True
+      if _stopped():
+        return False
+      if _ask_on_ui_thread(client_id, new_roles):
+        approved_roles.setdefault(client_id, set()).update(flagged)
+        return True
+      declined_clients.add(client_id)
+      return False
+
+  return confirm
+
 
 class ToolTip:
   """Lightweight hover tooltip for Tkinter and CustomTkinter widgets."""

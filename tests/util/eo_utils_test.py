@@ -129,5 +129,97 @@ class EoUtilsSelectFieldsTest(unittest.TestCase):
       self.assertNotIn("organizer", url)
 
 
+class _Response:
+
+  def __init__(self, status_code):
+    self.status_code = status_code
+
+
+def _session(*status_codes):
+  session = mock.Mock()
+  session.get.side_effect = [_Response(code) for code in status_codes]
+  return session
+
+
+class MailboxAccessProbeTest(unittest.TestCase):
+  """Verifies the single mailbox request made after sign-in."""
+
+  def test_readable_mailbox_gives_ok_with_one_small_request(self):
+    session = _session(200)
+    outcome = eo_utils.probe_mailbox_access(session, "tok", ["user 1", "u2"])
+    self.assertEqual(outcome, eo_utils.MAILBOX_ACCESS_OK)
+    session.get.assert_called_once()
+    url = session.get.call_args.args[0]
+    self.assertEqual(
+        url,
+        f"{eo_utils.GRAPH_BASE_URL}/users/user%201/mailFolders/inbox?$select=id",
+    )
+    self.assertEqual(
+        session.get.call_args.kwargs["headers"], {"Authorization": "Bearer tok"}
+    )
+    self.assertIsNotNone(session.get.call_args.kwargs["timeout"])
+
+  def test_refused_mailbox_gives_forbidden(self):
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(_session(403), "tok", ["u1"]),
+        eo_utils.MAILBOX_ACCESS_FORBIDDEN,
+    )
+
+  def test_users_without_a_mailbox_are_skipped(self):
+    session = _session(404, 404, 200)
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(session, "tok", ["u1", "u2", "u3", "u4"]),
+        eo_utils.MAILBOX_ACCESS_OK,
+    )
+    self.assertEqual(session.get.call_count, 3)
+
+  def test_three_users_without_a_mailbox_give_unknown(self):
+    session = _session(404, 404, 404)
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(session, "tok", ["u1", "u2", "u3", "u4"]),
+        eo_utils.MAILBOX_ACCESS_UNKNOWN,
+    )
+    self.assertEqual(session.get.call_count, 3)
+
+  def test_refused_mailbox_followed_by_a_readable_one_gives_ok(self):
+    session = _session(403, 200)
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(session, "tok", ["u1", "u2", "u3"]),
+        eo_utils.MAILBOX_ACCESS_OK,
+    )
+
+  def test_refused_mailboxes_give_forbidden_after_three_users(self):
+    session = _session(403, 404, 403)
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(session, "tok", ["u1", "u2", "u3", "u4"]),
+        eo_utils.MAILBOX_ACCESS_FORBIDDEN,
+    )
+    self.assertEqual(session.get.call_count, 3)
+
+  def test_other_answers_and_network_errors_give_unknown(self):
+    for status_code in (401, 429, 500, 503):
+      with self.subTest(status_code=status_code):
+        session = _session(status_code)
+        self.assertEqual(
+            eo_utils.probe_mailbox_access(session, "tok", ["u1", "u2"]),
+            eo_utils.MAILBOX_ACCESS_UNKNOWN,
+        )
+        session.get.assert_called_once()
+    session = mock.Mock()
+    session.get.side_effect = ConnectionError("offline")
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(session, "tok", ["u1"]),
+        eo_utils.MAILBOX_ACCESS_UNKNOWN,
+    )
+
+  def test_missing_user_ids_are_skipped_without_a_request(self):
+    session = _session()
+    self.assertEqual(
+        eo_utils.probe_mailbox_access(session, "tok", [None, ""]),
+        eo_utils.MAILBOX_ACCESS_UNKNOWN,
+    )
+    session.get.assert_not_called()
+
+
 if __name__ == "__main__":
   unittest.main()

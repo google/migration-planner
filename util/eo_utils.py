@@ -14,6 +14,100 @@ from util.connectors import UrlInvoker
 from util.connectors import TokenManager
 from util.constants import *
 
+def exchange_allowed_roles(config: Any) -> set:
+  """Returns the Graph permissions an Exchange scan with this config may use.
+
+  Sign-ins made after the main one (for example by the in-place archive
+  estimator) compare the token against this set, so an app that carries only
+  what the selected scan options need is not reported as having extras.
+  """
+  def enabled(option: str) -> bool:
+    return bool(getattr(config, option, False))
+
+  allowed = {"User.Read.All"}
+  if (
+      enabled("scan_email")
+      or enabled("scan_encrypted_email")
+      or enabled("scan_shared_mail_boxes")
+  ):
+    allowed.update({"Mail.ReadBasic.All", "Mail.Read"})
+  if enabled("scan_contact"):
+    allowed.add("Contacts.Read")
+  if enabled("scan_calendar"):
+    allowed.add("Calendars.Read")
+  if enabled("scan_shared_mail_boxes"):
+    allowed.add("MailboxSettings.Read")
+  if enabled("scan_in_place_archives"):
+    allowed.add("MailboxFolder.Read.All")
+  if enabled("scan_group_mail_boxes"):
+    allowed.add("Group.Read.All")
+  return allowed
+
+
+MAILBOX_ACCESS_OK = "ok"
+MAILBOX_ACCESS_FORBIDDEN = "forbidden"
+MAILBOX_ACCESS_UNKNOWN = "unknown"
+MAILBOX_PROBE_MAX_USERS = 3
+MAILBOX_ACCESS_FORBIDDEN_MESSAGE = (
+    "Exchange Online RBAC for Applications is not set up for this app, so"
+    " mailboxes can't be read. Grant Mail.ReadBasic.All, or assign the app an"
+    " Exchange RBAC role whose scope covers the mailboxes in this scan, then"
+    " retry."
+)
+
+
+def probe_mailbox_access(
+    session: Any,
+    token: str,
+    user_ids: List[str],
+    max_users: int = MAILBOX_PROBE_MAX_USERS,
+) -> str:
+  """Checks whether a token can read mailboxes, using one small request.
+
+  Reads only the ID of the Inbox folder. A user without a mailbox (HTTP 404)
+  and a mailbox the app may not read (HTTP 403, which also covers a mailbox
+  outside the app's Exchange RBAC scope) are skipped in favour of the next
+  user, up to max_users users.
+
+  Args:
+    session: HTTP session used for Microsoft Graph requests.
+    token: Access token of the app to check.
+    user_ids: Object IDs of users in scope, in the order to try them.
+    max_users: Largest number of users to try.
+
+  Returns:
+    MAILBOX_ACCESS_OK when a mailbox could be read, MAILBOX_ACCESS_FORBIDDEN
+    when at least one mailbox was refused and none could be read, and
+    MAILBOX_ACCESS_UNKNOWN otherwise (no mailbox found, or another answer).
+  """
+  refused = False
+  tried = 0
+  for user_id in user_ids:
+    if not user_id:
+      continue
+    if tried >= max_users:
+      break
+    tried += 1
+    url = (
+        f"{GRAPH_BASE_URL}/users/{quote(str(user_id), safe='')}"
+        "/mailFolders/inbox?$select=id"
+    )
+    try:
+      response = session.get(
+          url, headers={"Authorization": f"Bearer {token}"}, timeout=(10, 30)
+      )
+    except Exception:  # pylint: disable=broad-except
+      return MAILBOX_ACCESS_UNKNOWN
+    status_code = getattr(response, "status_code", None)
+    if status_code == 200:
+      return MAILBOX_ACCESS_OK
+    if status_code == 403:
+      refused = True
+    elif status_code != 404:
+      return MAILBOX_ACCESS_UNKNOWN
+  return MAILBOX_ACCESS_FORBIDDEN if refused else MAILBOX_ACCESS_UNKNOWN
+
+
 def fetch_user_batch_data(
     user_chunk: List[Dict[str, Any]],
     resource_type: str,

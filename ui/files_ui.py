@@ -16,6 +16,7 @@ from util.enums import FailureType
 from util import csv_utils
 from util import local_storage
 from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util.scope_validator import PermissionsNotConfirmedError
 from util import dependency_guard
 from util import provenance
 from util import run_logger
@@ -103,6 +104,28 @@ def get_license_fallback_banner_text(data):
       f"⚠️ License count could not be determined ({reason}). ETAs assume the lowest"
       " license tier (≤1,000 licenses) and may be overestimated."
   )
+
+
+# Graph permissions a Files scan may use, for every sign-in of a Files run.
+FILES_ALLOWED_ROLES = frozenset({
+    "Sites.Read.All",
+    "Sites.Selected",
+    "LicenseAssignment.Read.All",
+})
+
+
+def required_site_scope(config):
+  """Returns the Graph site permission a Files scan sign-in must carry.
+
+  Sites.Selected is enough only when the scan reads the sites listed in a CSV.
+  A tenant-wide scan needs Sites.Read.All, even if a CSV path is still filled
+  in from an earlier run.
+  """
+  if getattr(config, "user_source", None) == "csv" and getattr(
+      config, "csv_path", None
+  ):
+    return ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))
+  return "Sites.Read.All"
 
 
 class FileMigrationEstimatorTool(MigrationEstimatorTool):
@@ -720,7 +743,19 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.log_msg("Fetching tenant licenses for ETA calculation...")
     try:
       manager = self.factory.get_manager()
-      manager.authenticate_all(self.log_msg, required_scopes=["LicenseAssignment.Read.All"])
+      # For an uploaded site report this is the only sign-in of the run, so
+      # it compares the token against the Files permissions as well.
+      # Read from __dict__: a plain attribute lookup on a Tk widget falls
+      # through to the Tcl interpreter when the attribute is not set.
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=["LicenseAssignment.Read.All"],
+          allowed_scopes=set(FILES_ALLOWED_ROLES),
+          confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
+      )
+    except PermissionsNotConfirmedError:
+      # The user chose to stop; execute_migration_scan ends the run.
+      raise
     except ValueError as err:
       self.log_msg(f"[ERROR] License fetch skipped: {err}")
       return {"fetchError": "app is missing the LicenseAssignment.Read.All permission"}
@@ -813,7 +848,17 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       }
 
       self.id_to_display_name = id_to_display
-      self.factory = EstimatorFactory(config, logger=self.log_msg, stop_event=self.stop_scan_event, id_to_display_name=id_to_display)
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
+      self.factory = EstimatorFactory(
+          config,
+          logger=self.log_msg,
+          stop_event=self.stop_scan_event,
+          id_to_display_name=id_to_display,
+          confirm_overprivileged=self._confirm_overprivileged,
+      )
       
       self.skipped_actual_scan = False
       self._last_manifest_path = None
@@ -835,19 +880,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       failures = []
       if file_metrics is None:
         manager = self.factory.get_manager()
-        site_scope = (
-            ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))
-            if getattr(config, "csv_path", None)
-            else "Sites.Read.All"
-        )
         manager.authenticate_all(
             self.log_msg,
-            required_scopes=[site_scope],
-            allowed_scopes={
-                "Sites.Read.All",
-                "Sites.Selected",
-                "LicenseAssignment.Read.All",
-            },
+            required_scopes=[required_site_scope(config)],
+            allowed_scopes=set(FILES_ALLOWED_ROLES),
+            confirm_overprivileged=self._confirm_overprivileged,
         )
         if config.shallow_scan:
           estimator = self.factory.get_shallow_files_estimator(
@@ -1167,6 +1204,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       time.sleep(2)
       self.ui_update("complete", data=file_metrics)
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
       self.ui_update("error", message=str(e))

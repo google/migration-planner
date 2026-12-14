@@ -35,10 +35,11 @@ from util import redactor
 from util import security_validators
 from util.constants import AUTHORITY_URL_TEMPLATE, GRAPH_DEFAULT_SCOPE
 from util.scope_validator import (
-    ScopeSpec,
-    ScopeValidationResult,
     decode_jwt_roles,
     decode_jwt_tenant_id,
+    PermissionsNotConfirmedError,
+    ScopeSpec,
+    ScopeValidationResult,
     validate_token_roles,
 )
 
@@ -719,10 +720,11 @@ class TokenManager:
             if confirm_overprivileged is not None and not confirm_overprivileged(
                 client_id, validation_result.unexpected_roles
             ):
-              raise ValueError(
-                  f"Scan cancelled by user due to extra permissions on App "
-                  f"{client_id[:5]}: {extra_list}"
+              raise PermissionsNotConfirmedError(
+                  client_id, validation_result.unexpected_roles
               )
+        except PermissionsNotConfirmedError:
+          raise
         except Exception as error:
           if strict_check or isinstance(error, ValueError) and "Missing required permissions" in str(error):
             self.log_msg("error", f"Token verification failed: {error}", current_logger)

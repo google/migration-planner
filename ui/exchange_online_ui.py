@@ -25,9 +25,10 @@ from util.constants import *
 from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
 from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculate_batch_duration
+from util import eo_utils
 from util.enums import FailureType
 from util import csv_utils
-from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util.scope_validator import PermissionsNotConfirmedError, ScopeRequirement, TEARDOWN_REMINDER
 from util import dependency_guard
 from util import provenance
 from util import run_logger
@@ -1472,11 +1473,23 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       self._last_scan_mode = provenance.SCAN_MODE_LIVE
 
       # 2. Authentication
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
       manager = self._authenticate_if_needed(config)
       one_token_per_app_manager = None
       if config.scan_in_place_archives or (config.scan_email and config.recursive_email_scan):
         one_token_per_app_manager = self._authenticate_if_needed(config, use_single_app=True)
-      self.factory = EstimatorFactory(config, manager, one_token_per_app_manager, self.log_msg, self.stop_scan_event, None)
+      self.factory = EstimatorFactory(
+          config,
+          manager,
+          one_token_per_app_manager,
+          self.log_msg,
+          self.stop_scan_event,
+          None,
+          confirm_overprivileged=self._confirm_overprivileged,
+      )
       
       # 3. User Discovery
       all_users, existing_data, groups, shared_mailboxes = self._resolve_target_users(config, manager, one_token_per_app_manager)
@@ -1499,6 +1512,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       # 6. Analysis & Reporting
       self._generate_final_report(config, user_csv_rows, shared_csv_rows, group_mail_rows, stats, monitor, start_time)
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
       run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
@@ -1559,6 +1577,8 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     users_to_resolve = []
     groups_to_resolve = []
     all_users = []
+    # (token manager, sign-in results) for each sign-in of this run.
+    sign_in_results = []
 
     # Flags to determine if we need to scan
     have_email = False
@@ -1703,11 +1723,16 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         required_scopes.append("Group.Read.All")
         allowed_scopes.add("Group.Read.All")
 
-      manager.authenticate_all(
-          self.log_msg,
-          required_scopes=required_scopes,
-          allowed_scopes=allowed_scopes,
-      )
+      confirm_overprivileged = self.__dict__.get("_confirm_overprivileged")
+      sign_in_results.append((
+          manager,
+          manager.authenticate_all(
+              self.log_msg,
+              required_scopes=required_scopes,
+              allowed_scopes=allowed_scopes,
+              confirm_overprivileged=confirm_overprivileged,
+          ),
+      ))
       if one_token_per_app_manager:
         aux_scopes: list[Any] = ["User.Read.All"]
         if config.scan_in_place_archives and not have_in_place_archives:
@@ -1720,11 +1745,15 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
                   rbac_fallback_allowed=True,
               )
           )
-        one_token_per_app_manager.authenticate_all(
-            self.log_msg,
-            required_scopes=aux_scopes,
-            allowed_scopes=allowed_scopes,
-        )
+        sign_in_results.append((
+            one_token_per_app_manager,
+            one_token_per_app_manager.authenticate_all(
+                self.log_msg,
+                required_scopes=aux_scopes,
+                allowed_scopes=allowed_scopes,
+                confirm_overprivileged=confirm_overprivileged,
+            ),
+        ))
     else:
       self.log_msg(
           "Skipping Authentication (All required data present in CSV)."
@@ -1791,6 +1820,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       else:
         groups = estimator.get_group_id_to_mail_mapping()
           
+    # Mailbox access granted through Exchange RBAC for Applications is not
+    # visible in the token, so it is checked once here, before the per-user
+    # scan starts.
+    self._check_mailbox_access(sign_in_results, all_users + shared_mailboxes)
+
     # Apply Load Multiplier
     mult = max(1, config.load_multiplier)
     if mult > 1:
@@ -1805,6 +1839,53 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       group_count=len(groups)
     )
     return all_users, existing_data, groups, shared_mailboxes
+
+  def _check_mailbox_access(self, sign_in_results, users) -> None:
+    """Checks mailbox access for apps whose token carries no mail permission.
+
+    Such an app can only read mailboxes through Exchange Online RBAC for
+    Applications. One small request per app shows whether that is set up, so a
+    missing assignment ends the scan here and not on every mailbox.
+
+    Args:
+      sign_in_results: (token manager, list of ScopeValidationResult) pairs
+        returned by this run's sign-ins.
+      users: Resolved users (and shared mailboxes) of this run.
+
+    Raises:
+      PermissionError: No checked mailbox can be read by an app.
+    """
+    user_ids = [user.get("id") for user in users if user.get("id")]
+    if not user_ids:
+      return
+    checked_clients = set()
+    for manager, results in sign_in_results:
+      if manager is None or not any(r.rbac_fallback_roles for r in results):
+        continue
+      tokens = list(getattr(manager, "tokens", []))
+      if len(tokens) == len(results):
+        # Results are in sign-in order, one per app.
+        tokens = [t for t, r in zip(tokens, results) if r.rbac_fallback_roles]
+      for token_data in tokens:
+        client_id = token_data.get("client_id")
+        if client_id in checked_clients:
+          continue
+        checked_clients.add(client_id)
+        outcome = eo_utils.probe_mailbox_access(
+            manager.get_session(), token_data["token"], user_ids
+        )
+        app_label = f"App {str(client_id)[:5]}..."
+        if outcome == eo_utils.MAILBOX_ACCESS_FORBIDDEN:
+          raise PermissionError(
+              f"{app_label}: {eo_utils.MAILBOX_ACCESS_FORBIDDEN_MESSAGE}"
+          )
+        if outcome == eo_utils.MAILBOX_ACCESS_OK:
+          self.log_msg(f"{app_label}: Exchange mailbox access confirmed.")
+        else:
+          self.log_msg(
+              f"[WARNING] {app_label}: Exchange mailbox access could not be"
+              " confirmed before the scan; it will be verified on API calls."
+          )
 
   def _prepare_batch_list(
       self,

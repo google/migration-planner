@@ -28,6 +28,7 @@ from util.connectors import UrlInvoker
 from util.enums import FailureType, ResourceType
 from util.files_shallow.cert_token_manager import CertTokenManager
 from util.files_shallow.sp_rest_connector import SpRestConnector
+from util.scope_validator import PermissionsNotConfirmedError
 from util.utils import ScanConfig
 
 
@@ -113,6 +114,7 @@ class ShallowFileEstimator(FileEstimator):
       logger: Optional[Callable[[str], None]] = None,
       stop_event: Optional[threading.Event] = None,
       progress_update_callback: Optional[Callable[..., None]] = None,
+      confirm_overprivileged: Optional[Callable[[str, set], bool]] = None,
   ) -> None:
     if logger is None:
       logger = lambda *args, **kwargs: None
@@ -126,6 +128,7 @@ class ShallowFileEstimator(FileEstimator):
         progress_update_callback=progress_update_callback,
     )
     self.cert_token_manager = cert_token_manager
+    self.confirm_overprivileged = confirm_overprivileged
 
   @property
   def include_versions(self) -> bool:
@@ -284,9 +287,17 @@ class ShallowFileEstimator(FileEstimator):
     for domain in sorted(domains):
       if self.is_hard_stop_requested():
         break
-      sp_connector.cert_token_manager.ensure_domain_authenticated(
-          domain, self.logger
-      )
+      # The confirmer is passed only when the scan has one, so sign-ins
+      # without a prompt keep their two-argument call.
+      confirm_overprivileged = getattr(self, "confirm_overprivileged", None)
+      if confirm_overprivileged is None:
+        sp_connector.cert_token_manager.ensure_domain_authenticated(
+            domain, self.logger
+        )
+      else:
+        sp_connector.cert_token_manager.ensure_domain_authenticated(
+            domain, self.logger, confirm_overprivileged=confirm_overprivileged
+        )
 
   def _flag_threshold_breaches(
       self,
@@ -676,6 +687,9 @@ class ShallowFileEstimator(FileEstimator):
       )
       return metrics
 
+    except PermissionsNotConfirmedError:
+      # The user chose to stop; the caller ends the scan without a report.
+      raise
     except Exception as e:
       if self.logger:
         self.logger(
