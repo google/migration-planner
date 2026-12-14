@@ -115,9 +115,9 @@ class GraphTokenRequestTest(unittest.TestCase):
     self.assertEqual(request["data"]["grant_type"], "client_credentials")
     self.assertEqual(request["data"]["scope"], constants.GRAPH_DEFAULT_SCOPE)
     self.assertNotIn("Authorization", request["headers"])
-    self.assertEqual(request["timeout"], 30.0)
+    self.assertEqual(request["timeout"], (10, 30))
     self.assertFalse(request["allow_redirects"])
-    self.assertEqual(entra.metadata_requests[0]["timeout"], 30.0)
+    self.assertEqual(entra.metadata_requests[0]["timeout"], (10, 30))
     self.assertFalse(entra.metadata_requests[0]["allow_redirects"])
     self.assertNotIn("http://", self.manager.session.adapters)
     self.assertEqual(self.manager.tokens[0]["token"], "token-1")
@@ -544,7 +544,7 @@ class SessionHttpClientTest(unittest.TestCase):
         "https://example.test/token",
         headers=None,
         data={"k": "v"},
-        timeout=30.0,
+        timeout=(10, 30),
         allow_redirects=False,
     )
     self.assertIs(client.last_response(), sessions[2].post.return_value)

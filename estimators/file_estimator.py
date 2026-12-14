@@ -15,6 +15,7 @@ from util.utils import ScanConfig, Bucket, FileSizeDistribution, LargeResource, 
 from util.enums import FailureType, ResourceType
 from util.thread_safe_ds import ThreadSafeMap, ThreadSafeSortedSet, AtomicInt
 from util import file_encryption_detector
+from util import security_validators
 from util.constants import ENCRYPTED_FILE_ETA_MULTIPLIER
 
 import traceback
@@ -787,10 +788,13 @@ class FileEstimator(Estimator):
                     max_attempts = self.config.retries + 1
                     while attempts < max_attempts and not self.is_hard_stop_requested():
                         try:
-                            r = session.get(url, headers=headers, timeout=180)
+                            r = session.get(url, headers=headers, timeout=(10, 180))
                             if r.status_code != 200:
                                 raise Exception(f"Error in fetching site : {r.status_code}")
                             d = r.json()
+                            break
+                        except security_validators.DisallowedHostError as e:
+                            self._log_and_fail("Error in fetching site", e, failures)
                             break
                         except Exception as e:
                             attempts += 1
@@ -1170,7 +1174,7 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=180)
+                        r = session.get(url, headers=headers, timeout=(10, 180))
                         if r.status_code != 200:
                             try:
                                 detail = r.json().get("error", {}).get("message", "")
@@ -1184,6 +1188,10 @@ class FileEstimator(Estimator):
                             })
                             break
                         d = r.json()
+                        break
+                    except security_validators.DisallowedHostError as e:
+                        fetch_error = "license API request blocked by host allowlist"
+                        self._log_and_fail("Error in fetching licenses", e, failures)
                         break
                     except Exception as e:
                         attempts += 1
@@ -1454,7 +1462,7 @@ class FileEstimator(Estimator):
             }
             
             try:
-                with session.get(url, headers=headers, timeout=60, stream=True) as r:
+                with session.get(url, headers=headers, timeout=(10, 60), stream=True) as r:
                     if r.status_code in (200, 206):  # 206 Partial Content
                         buf = bytearray()
                         truncated = False
@@ -2314,6 +2322,7 @@ class FileEstimator(Estimator):
 
     def _get_sites_for_users(self, email_ids: List[str], site_discovery_progress_metrics: Dict[str, Any]) -> Dict[str, str]:
         from concurrent.futures import as_completed
+        import urllib.parse
         
         mail_to_top_level_site = {}
         token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
@@ -2323,19 +2332,22 @@ class FileEstimator(Estimator):
         
         def fetch_drives_ids(email):
             try:
-                url = f"{GRAPH_BASE_URL}/users/{email}/drives?$select=sharePointIds"
+                encoded_email = urllib.parse.quote(str(email).strip(), safe="")
+                url = f"{GRAPH_BASE_URL}/users/{encoded_email}/drives?$select=sharePointIds"
                 
                 attempts = 0
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=60)
+                        r = session.get(url, headers=headers, timeout=(10, 60))
                         if r.status_code == 200:
                             return email, r.json()
                         elif r.status_code == 404:
                             return email, None
                         else:
                             raise Exception(f"Graph API returned status {r.status_code}")
+                    except security_validators.DisallowedHostError:
+                        break
                     except Exception as e:
                         attempts += 1
                         if attempts == max_attempts:
@@ -2390,8 +2402,12 @@ class FileEstimator(Estimator):
         
         def fetch_site_id(site_url):
             try:
-                parsed = urllib.parse.urlparse(site_url)
-                hostname = parsed.netloc
+                validated_url = security_validators.validate_sharepoint_url(
+                    site_url,
+                    policy=getattr(session, "cloud_host_policy", None),
+                )
+                parsed = urllib.parse.urlparse(validated_url)
+                hostname = (parsed.hostname or "").lower()
                 path = parsed.path
                 if path.endswith("/"):
                     path = path[:-1]
@@ -2402,13 +2418,15 @@ class FileEstimator(Estimator):
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
                     try:
-                        r = session.get(url, headers=headers, timeout=60)
+                        r = session.get(url, headers=headers, timeout=(10, 60))
                         if r.status_code == 200:
                             return site_url, r.json()
                         elif r.status_code == 404:
                             return site_url, None
                         else:
                             raise Exception(f"Graph API returned status {r.status_code}")
+                    except security_validators.DisallowedHostError:
+                        break
                     except Exception as e:
                         attempts += 1
                         if attempts == max_attempts:
