@@ -14,6 +14,36 @@ from util.connectors import UrlInvoker
 from util.connectors import TokenManager
 from util.constants import *
 
+def exchange_allowed_roles(config: Any) -> set:
+  """Returns the Graph permissions an Exchange scan with this config may use.
+
+  Sign-ins made after the main one (for example by the in-place archive
+  estimator) compare the token against this set, so an app that carries only
+  what the selected scan options need is not reported as having extras.
+  """
+  def enabled(option: str) -> bool:
+    return bool(getattr(config, option, False))
+
+  allowed = {"User.Read.All"}
+  if (
+      enabled("scan_email")
+      or enabled("scan_encrypted_email")
+      or enabled("scan_shared_mail_boxes")
+  ):
+    allowed.update({"Mail.ReadBasic.All", "Mail.Read"})
+  if enabled("scan_contact"):
+    allowed.add("Contacts.Read")
+  if enabled("scan_calendar"):
+    allowed.add("Calendars.Read")
+  if enabled("scan_shared_mail_boxes"):
+    allowed.add("MailboxSettings.Read")
+  if enabled("scan_in_place_archives"):
+    allowed.add("MailboxFolder.Read.All")
+  if enabled("scan_group_mail_boxes"):
+    allowed.add("Group.Read.All")
+  return allowed
+
+
 MAILBOX_ACCESS_OK = "ok"
 MAILBOX_ACCESS_FORBIDDEN = "forbidden"
 MAILBOX_ACCESS_UNKNOWN = "unknown"

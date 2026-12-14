@@ -22,6 +22,7 @@ import types
 import unittest
 from unittest import mock
 
+from estimators import eo_in_place_archive_estimator
 from estimators import factory as estimator_factory
 from estimators.files_shallow import shallow_file_estimator
 from tests.util import entra_fakes
@@ -439,6 +440,235 @@ class FilesDeepScanSignInTest(unittest.TestCase):
         csv_path="/tmp/sites.csv",
     )
     fake_factory.get_files_estimator.assert_called_once()
+
+
+class FilesUploadedReportSignInTest(unittest.TestCase):
+  """An uploaded site report signs in once, for the license lookup."""
+
+  def _run_scan(self, roles, answer):
+    tool = object.__new__(files_ui.FileMigrationEstimatorTool)
+    tool.logs = []
+    tool.log_msg = tool.logs.append
+    tool.ui_update = mock.Mock()
+    tool.stop_scan_event = threading.Event()
+    tool._try_get_metrics_from_csv_report = mock.Mock(
+        return_value={"siteCount": 1}
+    )
+    # The tool is built without Tk initialisation, so attributes that the
+    # scan reads with getattr() have to exist on the instance.
+    tool.scan_runtime_start = None
+    manager = _signed_in_manager(self, roles)
+    fake_factory = mock.Mock()
+    fake_factory.get_manager.return_value = manager
+    fake_factory.get_files_estimator.side_effect = RuntimeError(
+        "estimator reached"
+    )
+    config = types.SimpleNamespace(
+        shallow_scan=False,
+        user_source="csv",
+        csv_path="/tmp/site_report.csv",
+        tenant_id="tenant-1",
+        client_ids=[CLIENT_ID],
+        client_secrets=["secret-1"],
+    )
+    with mock.patch.object(
+        files_ui, "EstimatorFactory", return_value=fake_factory
+    ), mock.patch.object(files_ui, "ResourceMonitor"), mock.patch.object(
+        files_ui.dependency_guard, "check_dependencies"
+    ), mock.patch.object(
+        files_ui.dependency_guard, "format_run_log_line", return_value="deps ok"
+    ), mock.patch.object(
+        files_ui.shallow_ui_helpers, "close_scan_certificate_manager"
+    ), mock.patch.object(
+        files_ui.ui_utils, "make_overprivilege_confirmer", return_value=answer
+    ):
+      tool.execute_migration_scan(config)
+    errors = [
+        call.kwargs["message"]
+        for call in tool.ui_update.call_args_list
+        if call.args and call.args[0] == "error"
+    ]
+    return tool, fake_factory, errors
+
+  def test_extra_permission_is_asked_and_no_ends_the_run_cleanly(self):
+    answer = _Answer(False)
+    tool, fake_factory, errors = self._run_scan(
+        ["LicenseAssignment.Read.All", "Sites.FullControl.All"], answer
+    )
+    self.assertEqual(answer.calls, [(CLIENT_ID, {"Sites.FullControl.All"})])
+    self.assertEqual(
+        errors,
+        [
+            "Scan cancelled: App clien... has extra permissions"
+            " (Sites.FullControl.All)"
+        ],
+    )
+    fake_factory.get_files_estimator.assert_not_called()
+    self.assertFalse(
+        any("License fetch skipped" in line for line in tool.logs), tool.logs
+    )
+
+  def test_yes_continues_with_the_license_lookup(self):
+    answer = _Answer(True)
+    _, fake_factory, errors = self._run_scan(
+        ["LicenseAssignment.Read.All", "Sites.FullControl.All"], answer
+    )
+    self.assertEqual(len(answer.calls), 1)
+    fake_factory.get_files_estimator.assert_called_once()
+    self.assertEqual(errors, ["estimator reached"])
+
+  def test_app_with_only_files_permissions_is_not_asked(self):
+    answer = _Answer(False)
+    _, fake_factory, _ = self._run_scan(
+        ["LicenseAssignment.Read.All", "Sites.Read.All"], answer
+    )
+    self.assertEqual(answer.calls, [])
+    fake_factory.get_files_estimator.assert_called_once()
+
+  def test_missing_license_permission_still_falls_back_without_stopping(self):
+    tool = object.__new__(files_ui.FileMigrationEstimatorTool)
+    tool.log_msg = mock.Mock()
+    tool._confirm_overprivileged = _Answer(True)
+    tool.factory = mock.Mock()
+    tool.factory.get_manager.return_value = _signed_in_manager(
+        self, ["Sites.Read.All"]
+    )
+    config = types.SimpleNamespace(
+        tenant_id="tenant-1", client_ids=[CLIENT_ID], client_secrets=["secret-1"]
+    )
+    self.assertEqual(
+        tool._get_license_metrics_for_report_upload(config, []),
+        {"fetchError": "app is missing the LicenseAssignment.Read.All permission"},
+    )
+
+
+class InPlaceArchiveSignInTest(unittest.TestCase):
+
+  def _config(self, **options):
+    values = dict(
+        tenant_id="tenant-1",
+        client_ids=[CLIENT_ID],
+        client_secrets=["secret-1"],
+        concurrency=1,
+        retries=1,
+        backoff=1,
+        hierarchial_crawl_batch_limit=1,
+        scan_email=True,
+        scan_in_place_archives=True,
+    )
+    values.update(options)
+    return types.SimpleNamespace(**values)
+
+  def _build(self, roles, answer, manager=None):
+    self.logs = []
+    self.stop_event = threading.Event()
+    manager = manager or _signed_in_manager(self, roles)
+    with mock.patch.object(
+        eo_in_place_archive_estimator, "TokenManager", return_value=manager
+    ), mock.patch.object(eo_in_place_archive_estimator, "UrlInvoker"):
+      estimator = eo_in_place_archive_estimator.EOInPlaceArchiveEstimator(
+          self._config(),
+          None,
+          None,
+          logger=self.logs.append,
+          stop_event=self.stop_event,
+          use_delta_api=True,
+          confirm_overprivileged=answer,
+      )
+    self.addCleanup(estimator.aux_executor.shutdown)
+    self.addCleanup(estimator.archive_executor.shutdown)
+    return estimator
+
+  def test_extra_permission_is_asked_and_no_stops_the_scan(self):
+    answer = _Answer(False)
+    with self.assertRaises(scope_validator.PermissionsNotConfirmedError):
+      self._build(
+          ["User.Read.All", "MailboxFolder.Read.All", "Mail.Send"], answer
+      )
+    self.assertEqual(answer.calls, [(CLIENT_ID, {"Mail.Send"})])
+    self.assertTrue(self.stop_event.is_set())
+    self.assertFalse(
+        any("Failed to authenticate" in line for line in self.logs), self.logs
+    )
+
+  def test_yes_continues(self):
+    answer = _Answer(True)
+    self._build(
+        ["User.Read.All", "MailboxFolder.Read.All", "Mail.Send"], answer
+    )
+    self.assertEqual(len(answer.calls), 1)
+    self.assertFalse(self.stop_event.is_set())
+
+  def test_app_scoped_for_the_selected_exchange_options_is_not_asked(self):
+    answer = _Answer(False)
+    self._build(
+        ["User.Read.All", "MailboxFolder.Read.All", "Mail.ReadBasic.All"],
+        answer,
+    )
+    self.assertEqual(answer.calls, [])
+    self.assertFalse(self.stop_event.is_set())
+
+  def test_other_sign_in_failures_are_logged_and_set_stop_as_before(self):
+    manager = mock.Mock()
+    manager.authenticate_all.side_effect = ConnectionError("offline")
+    self._build([], _Answer(True), manager=manager)
+    self.assertTrue(self.stop_event.is_set())
+    self.assertTrue(
+        any("Failed to authenticate aux manager" in line for line in self.logs)
+    )
+
+
+class ExchangeAllowedRolesTest(unittest.TestCase):
+
+  def test_roles_follow_the_selected_scan_options(self):
+    self.assertEqual(
+        eo_utils.exchange_allowed_roles(types.SimpleNamespace()),
+        {"User.Read.All"},
+    )
+    self.assertEqual(
+        eo_utils.exchange_allowed_roles(
+            types.SimpleNamespace(scan_email=True, scan_in_place_archives=True)
+        ),
+        {
+            "User.Read.All",
+            "Mail.ReadBasic.All",
+            "Mail.Read",
+            "MailboxFolder.Read.All",
+        },
+    )
+    self.assertEqual(
+        eo_utils.exchange_allowed_roles(
+            types.SimpleNamespace(
+                scan_contact=True,
+                scan_calendar=True,
+                scan_shared_mail_boxes=True,
+                scan_group_mail_boxes=True,
+            )
+        ),
+        {
+            "User.Read.All",
+            "Mail.ReadBasic.All",
+            "Mail.Read",
+            "Contacts.Read",
+            "Calendars.Read",
+            "MailboxSettings.Read",
+            "Group.Read.All",
+        },
+    )
+
+  def test_write_and_send_roles_are_never_allowed(self):
+    everything = types.SimpleNamespace(
+        scan_email=True,
+        scan_encrypted_email=True,
+        scan_contact=True,
+        scan_calendar=True,
+        scan_shared_mail_boxes=True,
+        scan_in_place_archives=True,
+        scan_group_mail_boxes=True,
+    )
+    allowed = eo_utils.exchange_allowed_roles(everything)
+    for role in ("Mail.ReadWrite", "Mail.Send", "Directory.Read.All"):
+      self.assertNotIn(role, allowed)
 
 
 class RequiredSiteScopeTest(unittest.TestCase):

@@ -106,6 +106,14 @@ def get_license_fallback_banner_text(data):
   )
 
 
+# Graph permissions a Files scan may use, for every sign-in of a Files run.
+FILES_ALLOWED_ROLES = frozenset({
+    "Sites.Read.All",
+    "Sites.Selected",
+    "LicenseAssignment.Read.All",
+})
+
+
 def required_site_scope(config):
   """Returns the Graph site permission a Files scan sign-in must carry.
 
@@ -735,13 +743,19 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.log_msg("Fetching tenant licenses for ETA calculation...")
     try:
       manager = self.factory.get_manager()
-      sign_in_options = {"required_scopes": ["LicenseAssignment.Read.All"]}
+      # For an uploaded site report this is the only sign-in of the run, so
+      # it compares the token against the Files permissions as well.
       # Read from __dict__: a plain attribute lookup on a Tk widget falls
       # through to the Tcl interpreter when the attribute is not set.
-      confirm_overprivileged = self.__dict__.get("_confirm_overprivileged")
-      if confirm_overprivileged is not None:
-        sign_in_options["confirm_overprivileged"] = confirm_overprivileged
-      manager.authenticate_all(self.log_msg, **sign_in_options)
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=["LicenseAssignment.Read.All"],
+          allowed_scopes=set(FILES_ALLOWED_ROLES),
+          confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
+      )
+    except PermissionsNotConfirmedError:
+      # The user chose to stop; execute_migration_scan ends the run.
+      raise
     except ValueError as err:
       self.log_msg(f"[ERROR] License fetch skipped: {err}")
       return {"fetchError": "app is missing the LicenseAssignment.Read.All permission"}
@@ -869,11 +883,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         manager.authenticate_all(
             self.log_msg,
             required_scopes=[required_site_scope(config)],
-            allowed_scopes={
-                "Sites.Read.All",
-                "Sites.Selected",
-                "LicenseAssignment.Read.All",
-            },
+            allowed_scopes=set(FILES_ALLOWED_ROLES),
             confirm_overprivileged=self._confirm_overprivileged,
         )
         if config.shallow_scan:
