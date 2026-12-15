@@ -1,3 +1,2 @@
-# Default code owners for the entire repository.
-# These owners will be automatically requested for review on all pull requests.
-* @vjvishjn @NityamPareek @embiway
+# Required reviewers for release PRs synced from Google3 and workflows.
+* @vjvishjn @NityamPareek @embiway @saptarshidutta-oss

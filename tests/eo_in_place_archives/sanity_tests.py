@@ -21,7 +21,7 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
     def setUp(self):
         self.mock_url_invoker = MagicMock(spec=UrlInvoker)
-        
+
         self.config = ScanConfig(
             tenant_id="test-tenant",
             client_ids=["test-client"],
@@ -42,7 +42,7 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
             backoff=1,
             eta_max_users=5
         )
-        
+
         self.stop_event = threading.Event()
 
         # EOInPlaceArchiveEstimator authenticates its auxiliary TokenManager inside
@@ -98,9 +98,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1", "user2"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 10, "user2": 20})
         self.assertEqual(len(failures), 0)
 
@@ -125,9 +125,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.FAILURE_STATUS_CODE_ERROR)
@@ -149,9 +149,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 0)
 
@@ -163,9 +163,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.NOT_FOUND)
@@ -179,9 +179,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.NOT_FOUND)
@@ -372,6 +372,43 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.INVALID_DATA)
         self.assertIn("Invalid childFolderCount", failures[0]["message"])
+
+
+class TestEtaOnlyEstimatorWithoutCredentials(unittest.TestCase):
+    """CSV-only Exchange runs with all counts present need no credentials.
+
+    The ETA step builds an ETA-only EOInPlaceArchiveEstimator, whose constructor
+    signs in its auxiliary TokenManager. With blank credentials that sign-in
+    must stay a no-op: it must not log an authentication failure or set the
+    shared stop event (which would affect the rest of the run).
+    """
+
+    def test_blank_credentials_do_not_stop_the_run(self):
+        config = ScanConfig(
+            tenant_id="",
+            client_ids=[],
+            client_secrets=[],
+            user_source="csv",
+            csv_path="",
+        )
+        stop_event = threading.Event()
+        logged = []
+        estimator = EOInPlaceArchiveEstimator(
+            config, None, None,
+            logger=logged.append,
+            stop_event=stop_event,
+            use_delta_api=True,
+        )
+        try:
+            self.assertFalse(stop_event.is_set(), logged)
+            self.assertFalse(
+                any("Failed to authenticate" in line for line in logged), logged
+            )
+        finally:
+            estimator.shutdown()
+            estimator.aux_executor.shutdown(wait=False)
+            estimator.aux_manager.close()
+
 
 if __name__ == "__main__":
     unittest.main()

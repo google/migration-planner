@@ -7,19 +7,22 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from util.thread_safe_ds import AtomicInt
 from util.enums import FailureType
+from util import eo_utils
+from util.scope_validator import PermissionsNotConfirmedError
 import re
 
 GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
 
 class EOInPlaceArchiveEstimator(Estimator):
     def __init__(
-            self, 
-            config: ScanConfig, 
-            url_invoker: UrlInvoker, 
-            child_folder_url_invoker: UrlInvoker, 
-            logger: Optional[Callable[[str], None]] = None, 
+            self,
+            config: ScanConfig,
+            url_invoker: UrlInvoker,
+            child_folder_url_invoker: UrlInvoker,
+            logger: Optional[Callable[[str], None]] = None,
             stop_event: Optional[threading.Event] = None,
-            use_delta_api: bool = False
+            use_delta_api: bool = False,
+            confirm_overprivileged: Optional[Callable[[str, set], bool]] = None,
         ):
         super().__init__()
         self.config = config
@@ -39,8 +42,19 @@ class EOInPlaceArchiveEstimator(Estimator):
         )
 
         try:
-          self.aux_manager.authenticate_all(logger, required_scopes=[
-            "User.Read.All", "MailboxFolder.Read.All"])
+          self.aux_manager.authenticate_all(
+              logger,
+              required_scopes=["User.Read.All", "MailboxFolder.Read.All"],
+              # Everything the selected Exchange scan options may use, plus
+              # what this estimator needs, so only real extras are reported.
+              allowed_scopes=eo_utils.exchange_allowed_roles(config)
+              | {"User.Read.All", "MailboxFolder.Read.All"},
+              confirm_overprivileged=confirm_overprivileged,
+          )
+        except PermissionsNotConfirmedError:
+            # The user chose to stop; the caller ends the scan.
+            self.stop_event.set()
+            raise
         except Exception as e:
             if self.logger:
                 self.logger(f"Failed to authenticate aux manager. Please check if the client id and client secret are correct. Error: {e}")
@@ -71,7 +85,7 @@ class EOInPlaceArchiveEstimator(Estimator):
     def is_hard_stop_requested(self):
         if self.stop_event is None:
             return False
-        
+
         return self.stop_event.is_set()
 
     """
@@ -88,10 +102,10 @@ class EOInPlaceArchiveEstimator(Estimator):
     def get_in_place_archive_count(self, user_ids: List[str], failures: List[Dict[str, str]]) -> Dict[str, int]:
         # Fetch the in-place archive mail box id for the user
         exchange_api = "users/{userId}/settings/exchange"
-        
+
         user_id_maps = [{"userId": user_id} for user_id in user_ids]
         user_batches = create_batches(exchange_api, user_id_maps, self.config.parallel_batches, True)
-        
+
         futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
         batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
         idx = 0
@@ -137,7 +151,7 @@ class EOInPlaceArchiveEstimator(Estimator):
         mail_box_ids = list(set(user_to_mailbox.values()))
         mailbox_failures = []
         mail_box_to_count = self.parse_and_count_in_place_archive_mail_box(mail_box_ids, mailbox_failures)
-        
+
         user_to_count = {user_id: 0 for user_id in user_ids}
         for user_id, mail_box_id in user_to_mailbox.items():
             user_to_count[user_id] = mail_box_to_count.get(mail_box_id, 0)
@@ -150,7 +164,7 @@ class EOInPlaceArchiveEstimator(Estimator):
             "statusCode": mailbox_failure["statusCode"],
             "message": mailbox_failure["message"]
         } for mailbox_failure in mailbox_failures])
-            
+
         return user_to_count
 
     def parse_and_count_in_place_archive_mail_box(self, mail_box_ids: List[str], failures: List[Dict[str, str]]) -> Dict[str, int]:
@@ -160,7 +174,7 @@ class EOInPlaceArchiveEstimator(Estimator):
         # Extract all the top level folders. This is done separately as a different API is used for top level folders compared to child folders
         mail_box_id_maps = [{"mailboxId": mail_box_id} for mail_box_id in mail_box_ids]
         folder_api = ""
-        
+
         if self.use_delta_api is True:
             folder_api = "admin/exchange/mailboxes/{mailboxId}/folders/delta?$select=id,childFolderCount,totalItemCount"
         else:
@@ -180,15 +194,15 @@ class EOInPlaceArchiveEstimator(Estimator):
         response_map: Dict[int, List[Dict[str, Any]]] = {}
         for batch_id, future in futures_map.items():
             response_map[batch_id] = future.result()
-        
+
         # Create a map of mailboxId -> original_response_object
         # And identify next links
         mailbox_to_resp_map: Dict[str, Dict[str, Any]] = {}
         pending_next_items = []
-        
+
         for batch_id, responses in response_map.items():
             batch = batch_id_to_batch_map[batch_id]
-            
+
             # Initialize mapping and check for next links manually
             batch_responses_map = get_batch_responses_map(responses, self.logger)
             for req in batch:
@@ -197,7 +211,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                     resp = batch_responses_map[req_id]
                     mailbox_id = req["headers"]["mailboxId"]
                     mailbox_to_resp_map[mailbox_id] = resp
-                    
+
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
                         relative_url = get_relative_url(next_url, GRAPH_BETA_URL)
@@ -221,10 +235,10 @@ class EOInPlaceArchiveEstimator(Estimator):
                         "statusCode": None,
                         "message": "No response found for folder API."
                     })
-                        
+
         while pending_next_items and not self.is_hard_stop_requested():
             batches = create_batches("{url}", pending_next_items, self.config.parallel_batches, True)
-            
+
             next_futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
             next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
@@ -232,19 +246,19 @@ class EOInPlaceArchiveEstimator(Estimator):
                 next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
                 next_batch_id_to_batch_map[idx] = batch
                 idx += 1
-                
+
             next_response_map: Dict[int, List[Dict[str, Any]]] = {}
             for batch_id, future in next_futures_map.items():
                 next_response_map[batch_id] = future.result()
-                
+
             new_pending_next_items = []
-            
+
             for batch_id, responses in next_response_map.items():
                 batch = next_batch_id_to_batch_map[batch_id]
                 new_pending_next_items.extend(process_pagination_responses(batch, responses, mailbox_to_resp_map, "mailboxId", GRAPH_BETA_URL, failures, True))
-                
+
             pending_next_items = new_pending_next_items
-            
+
         # Now that all pages are fetched and merged into original objects,
         # populate top_level_folders using original batch structure.
         for batch_id, responses in response_map.items():
@@ -265,7 +279,7 @@ class EOInPlaceArchiveEstimator(Estimator):
         )
 
         if self.use_delta_api is False:
-            # Maintaining this count to ensure that every child folder is parsed before returning the final count. 
+            # Maintaining this count to ensure that every child folder is parsed before returning the final count.
             active_thread_count = AtomicInt(0)
             condition = threading.Condition()
 
@@ -277,7 +291,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                     active_thread_count,
                     failures
                 )
-            
+
             # Non blocking wait to ensure that the parsing is complete before returning the result. Note that it is always expected to be non-zero unless the parsing is over as we increment the count before decrementing it sequentially for a particular folder.
             while active_thread_count.get_value() > 0:
                 with condition:
@@ -291,9 +305,9 @@ class EOInPlaceArchiveEstimator(Estimator):
 
     def parse_and_count_mails_in_child_folders(
             self,
-            condition: threading.Condition, 
-            folders: Dict[str, List[Dict[str, Any]]], 
-            archived_mail_count: Dict[str, AtomicInt], 
+            condition: threading.Condition,
+            folders: Dict[str, List[Dict[str, Any]]],
+            archived_mail_count: Dict[str, AtomicInt],
             active_thread_count: AtomicInt,
             failures: List[Dict[str, Any]]
     ) -> None:
@@ -304,11 +318,11 @@ class EOInPlaceArchiveEstimator(Estimator):
             for mail_box_id, folder_list in folders.items():
                 for folder in folder_list:
                     mail_box_id_to_folder_id.append({"mailboxId": mail_box_id, "folderId": folder["id"]})
-            
+
             batches = create_batches(child_folder_api, mail_box_id_to_folder_id, self.config.hierarchial_crawl_batch_limit, True)
 
             child_folders: Dict[str, List[Dict[str, Any]]] = {}
-            
+
             all_initial_responses = []
             folder_context_map = {}
 
@@ -323,12 +337,12 @@ class EOInPlaceArchiveEstimator(Estimator):
             response_map: Dict[int, List[Dict[str, Any]]] = {}
             for batch_id, future in futures_map.items():
                 response_map[batch_id] = future.result()
-            
+
             # Using sequential processing here as each batch would have 4 requests which is = throttling quota of same mailbox requests.
             for batch_id, responses in response_map.items():
                 batch = batch_id_to_batch_map[batch_id]
                 all_initial_responses.append((batch, responses))
-                
+
                 batch_responses_map = get_batch_responses_map(responses, self.logger)
                 for req in batch:
                     req_id = req["id"]
@@ -339,7 +353,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                             "resp": resp,
                             "mailboxId": req["headers"]["mailboxId"]
                         }
-                        
+
             # Now check for next links
             pending_next_items = []
             for batch, responses in all_initial_responses:
@@ -349,7 +363,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                     if req_id in batch_responses_map:
                         resp = batch_responses_map[req_id]
                         folder_id = req["headers"]["folderId"]
-                        
+
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
                             relative_url = get_relative_url(next_url, GRAPH_BETA_URL)
@@ -376,12 +390,12 @@ class EOInPlaceArchiveEstimator(Estimator):
                             "statusCode": None,
                             "message": "Invalid response received for the child folder"
                         })
-                    
+
             while pending_next_items:
                 batches = create_batches("{url}", pending_next_items, self.config.hierarchial_crawl_batch_limit, True)
-                
+
                 new_pending_next_items = []
-                
+
                 futures_map = {}
                 batch_id_to_batch_map = {}
                 idx = 0
@@ -397,9 +411,9 @@ class EOInPlaceArchiveEstimator(Estimator):
                 for batch_id, responses in response_map.items():
                     batch = batch_id_to_batch_map[batch_id]
                     new_pending_next_items.extend(process_pagination_responses(batch, responses, folder_context_map, "folderId", GRAPH_BETA_URL, failures, True))
-                    
+
                 pending_next_items = new_pending_next_items
-                
+
             # Finally, group responses by key using original batches
             for batch, responses in all_initial_responses:
                 group_responses_by_key(child_folders, batch, responses, "mailboxId")
@@ -438,7 +452,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                 return url.split("/")[-1].strip()
             return default_mail_box_id
 
-        
+
         def _get_item_count_from_redirected_folder(
             received_id: str,
             curr_folder: Dict[str, Any],
@@ -524,7 +538,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                                     mail_box_id
                                 )
                             )
-                        
+
                     except (ValueError, TypeError):
                         if self.logger:
                             self.logger(f"Warning: Invalid totalItemCount '{sub_folder.get('totalItemCount')}' for mailbox {self.get_display_name_from_id(mail_box_id)}. Skipping count.")
@@ -535,7 +549,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                             "statusCode": None,
                             "message": f"Invalid totalItemCount '{sub_folder.get('totalItemCount')}'"
                         })
-                
+
                 # 2. Safely handle childFolderCount
                 child_count = 0
                 if "childFolderCount" in sub_folder and sub_folder["childFolderCount"] is not None:
@@ -551,7 +565,7 @@ class EOInPlaceArchiveEstimator(Estimator):
                             "statusCode": None,
                             "message": f"Invalid childFolderCount '{sub_folder.get('childFolderCount')}'"
                         })
-                
+
                 if child_count > 0:
                     if mail_box_id not in parseable_sub_folders:
                         parseable_sub_folders[mail_box_id] = []

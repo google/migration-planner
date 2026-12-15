@@ -11,11 +11,11 @@ from util.constants import GRAPH_BASE_URL
 
 class EOEmailEstimator(Estimator):
     def __init__(
-            self, 
-            config: ScanConfig, 
-            url_invoker: UrlInvoker, 
-            child_folder_url_invoker: UrlInvoker, 
-            logger: Optional[Callable[[str], None]] = None, 
+            self,
+            config: ScanConfig,
+            url_invoker: UrlInvoker,
+            child_folder_url_invoker: UrlInvoker,
+            logger: Optional[Callable[[str], None]] = None,
             stop_event: Optional[threading.Event] = None
         ):
         super().__init__()
@@ -70,13 +70,13 @@ class EOEmailEstimator(Estimator):
         response_map: Dict[int, List[Dict[str, Any]]] = {}
         for batch_id, future in futures_map.items():
             response_map[batch_id] = future.result()
-        
+
         user_to_resp_map: Dict[str, Dict[str, Any]] = {}
         pending_next_items = []
-        
+
         for batch_id, responses in response_map.items():
             batch = batch_id_to_batch_map[batch_id]
-            
+
             batch_responses_map = get_batch_responses_map(responses, self.logger)
             for req in batch:
                 req_id = req["id"]
@@ -84,7 +84,7 @@ class EOEmailEstimator(Estimator):
                     resp = batch_responses_map[req_id]
                     user_id = req["headers"]["userId"]
                     user_to_resp_map[user_id] = resp
-                    
+
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
                         next_url = resp["body"]["@odata.nextLink"]
                         relative_url = get_relative_url(next_url, GRAPH_BASE_URL)
@@ -108,10 +108,10 @@ class EOEmailEstimator(Estimator):
                         "statusCode": None,
                         "message": "No response found for folder API."
                     })
-                        
+
         while pending_next_items and not self.is_hard_stop_requested():
             batches = create_batches("{url}", pending_next_items, self.config.parallel_batches, True)
-            
+
             next_futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
             next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
             idx = 0
@@ -119,19 +119,19 @@ class EOEmailEstimator(Estimator):
                 next_futures_map[idx] = self.archive_executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
                 next_batch_id_to_batch_map[idx] = batch
                 idx += 1
-                
+
             next_response_map: Dict[int, List[Dict[str, Any]]] = {}
             for batch_id, future in next_futures_map.items():
                 next_response_map[batch_id] = future.result()
-                
+
             new_pending_next_items = []
-            
+
             for batch_id, responses in next_response_map.items():
                 batch = next_batch_id_to_batch_map[batch_id]
                 new_pending_next_items.extend(process_pagination_responses(batch, responses, user_to_resp_map, "userId", GRAPH_BASE_URL, failures, True))
-                
+
             pending_next_items = new_pending_next_items
-            
+
         for batch_id, responses in response_map.items():
             batch = batch_id_to_batch_map[batch_id]
             group_responses_by_key(top_level_folders, batch, responses, "userId")
@@ -157,7 +157,7 @@ class EOEmailEstimator(Estimator):
                 active_thread_count,
                 failures
             )
-        
+
         while active_thread_count.get_value() > 0:
             with condition:
                 condition.wait()
@@ -194,7 +194,7 @@ class EOEmailEstimator(Estimator):
                             "statusCode": None,
                             "message": f"Invalid totalItemCount '{sub_folder.get('totalItemCount')}'"
                         })
-                
+
                 # 2. Safely handle childFolderCount
                 child_count = 0
                 if "childFolderCount" in sub_folder and sub_folder["childFolderCount"] is not None:
@@ -211,7 +211,7 @@ class EOEmailEstimator(Estimator):
                             "statusCode": None,
                             "message": f"Invalid childFolderCount '{sub_folder.get('childFolderCount')}'"
                         })
-                
+
                 if child_count > 0:
                     if user_id not in parseable_sub_folders:
                         parseable_sub_folders[user_id] = []
@@ -221,9 +221,9 @@ class EOEmailEstimator(Estimator):
 
     def parse_and_count_mails_in_child_folders(
             self,
-            condition: threading.Condition, 
-            folders: Dict[str, List[Dict[str, Any]]], 
-            email_count: Dict[str, AtomicInt], 
+            condition: threading.Condition,
+            folders: Dict[str, List[Dict[str, Any]]],
+            email_count: Dict[str, AtomicInt],
             active_thread_count: AtomicInt,
             failures: List[Dict[str, Any]]
     ) -> None:
@@ -234,11 +234,11 @@ class EOEmailEstimator(Estimator):
             for user_id, folder_list in folders.items():
                 for folder in folder_list:
                     user_id_to_folder_id.append({"userId": user_id, "folderId": folder["id"]})
-            
+
             batches = create_batches(child_folder_api, user_id_to_folder_id, self.config.hierarchial_crawl_batch_limit, True)
 
             child_folders: Dict[str, List[Dict[str, Any]]] = {}
-            
+
             all_initial_responses = []
             folder_context_map = {}
 
@@ -253,11 +253,11 @@ class EOEmailEstimator(Estimator):
             response_map: Dict[int, List[Dict[str, Any]]] = {}
             for batch_id, future in futures_map.items():
                 response_map[batch_id] = future.result()
-            
+
             for batch_id, responses in response_map.items():
                 batch = batch_id_to_batch_map[batch_id]
                 all_initial_responses.append((batch, responses))
-                
+
                 batch_responses_map = get_batch_responses_map(responses, self.logger)
                 for req in batch:
                     req_id = req["id"]
@@ -268,7 +268,7 @@ class EOEmailEstimator(Estimator):
                             "resp": resp,
                             "userId": req["headers"]["userId"]
                         }
-                        
+
             pending_next_items = []
             for batch, responses in all_initial_responses:
                 batch_responses_map = get_batch_responses_map(responses, self.logger)
@@ -277,7 +277,7 @@ class EOEmailEstimator(Estimator):
                     if req_id in batch_responses_map:
                         resp = batch_responses_map[req_id]
                         folder_id = req["headers"]["folderId"]
-                        
+
                         if "body" in resp and "@odata.nextLink" in resp["body"]:
                             next_url = resp["body"]["@odata.nextLink"]
                             relative_url = get_relative_url(next_url, GRAPH_BASE_URL)
@@ -304,12 +304,12 @@ class EOEmailEstimator(Estimator):
                             "statusCode": None,
                             "message": "Invalid response received for the child folder"
                         })
-                    
+
             while pending_next_items:
                 batches = create_batches("{url}", pending_next_items, self.config.hierarchial_crawl_batch_limit, True)
-                
+
                 new_pending_next_items = []
-                
+
                 futures_map = {}
                 batch_id_to_batch_map = {}
                 idx = 0
@@ -325,9 +325,9 @@ class EOEmailEstimator(Estimator):
                 for batch_id, responses in response_map.items():
                     batch = batch_id_to_batch_map[batch_id]
                     new_pending_next_items.extend(process_pagination_responses(batch, responses, folder_context_map, "folderId", GRAPH_BASE_URL, failures, True))
-                    
+
                 pending_next_items = new_pending_next_items
-                
+
             for batch, responses in all_initial_responses:
                 group_responses_by_key(child_folders, batch, responses, "userId")
 

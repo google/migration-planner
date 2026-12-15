@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from tkinter import filedialog, messagebox
+from tkinter import TclError, filedialog, messagebox
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.parse
 import webbrowser
@@ -21,15 +21,23 @@ import pandas as pd
 import psutil
 import requests
 import urllib3
+import ui.utils as ui_utils
 from util.auth_manager import TokenManager
 from util.connectors import UrlInvoker
 from util.enums import FailureType
+from util import local_storage
 from util.monitoring import ResourceMonitor
+from util.scope_validator import TEARDOWN_REMINDER
+from util.scope_validator import PermissionsNotConfirmedError
 from util.utils import ScanConfig
 from util.constants import *
+from util import csv_utils
+from util import legacy_cleanup
+from util import dependency_guard
+from util import provenance
 from util import run_logger
 
-class ChatMigrationEstimatorTool(ctk.CTk):
+class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
   """Main Application Class for Migration Planner."""
 
   def __init__(self):
@@ -53,6 +61,20 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.setup_variables()
     self.create_widgets()
     self.after(100, self.process_log_queue)
+    self.after(0, self._cleanup_legacy_artifacts)
+
+  def _cleanup_legacy_artifacts(self):
+    """Removes legacy local Chat cache and audit files from older versions."""
+    removed = legacy_cleanup.cleanup_legacy_chat_artifacts()
+    if removed:
+      removed_list = "\n".join(f"- {path}" for path in removed)
+      messagebox.showinfo(
+          "Legacy Cache Removed",
+          "Legacy local cache files from an older version were removed so "
+          "each scan starts cleanly from live tenant data:\n\n"
+          f"{removed_list}",
+          parent=self,
+      )
 
   def report_callback_exception(self, exc, val, tb):
     """Logs uncaught Tk callback exceptions, which bypass sys.excepthook."""
@@ -73,6 +95,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.eta_max_batches = ctk.IntVar(value=DEFAULT_ETA_MAX_BATCHES)
     self.parallel_batches = ctk.IntVar(value=10)
     self.scan_result_csv_path = ctk.StringVar()
+    self._init_log_controls_state()
     self.id_to_display_name = {}
     self.mode = ctk.StringVar(value="sampling")
     self.sample_percentage = ctk.DoubleVar(value=10.0)
@@ -190,9 +213,11 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
   def go_back_to_selector(self):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    selector_path = os.path.join(current_dir, "../migration_planner.py")
+    repo_root = os.path.dirname(current_dir)
+    selector_path = os.path.join(repo_root, "migration_planner.py")
     subprocess.Popen(
         [sys.executable, selector_path],
+        cwd=repo_root,
         start_new_session=True,
         close_fds=True,
         stdin=subprocess.DEVNULL,
@@ -548,10 +573,9 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.build_config_view()
     self.view_config.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
-
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
+    self._mount_cleanup_button()
     self.btn_action_primary.configure(
         text="Get migration estimates",
         command=self.start_scan,
@@ -567,6 +591,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
         text="Stop scan",
@@ -576,6 +601,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         width=180,
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
+    self._mount_export_log_controls()
 
   def show_results_content(self, data):
     try:
@@ -740,8 +766,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -753,20 +778,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -776,7 +788,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       self.selected_page_size = "50"
       self.render_paginated_view(0)
     except Exception as e:
-      print(f"ERROR in show_results_content: {e}")
+      run_logger.log_exception("Error in show_results_content", (type(e), e, e.__traceback__))
       for w in self.view_results.winfo_children():
         w.destroy()
       ctk.CTkLabel(
@@ -792,7 +804,8 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       # Save the current scroll position before clearing the UI
       try:
         current_scroll = self.view_results._parent_canvas.yview()[0]
-      except:
+      except (AttributeError, TclError):
+        # The scroll canvas is unavailable while the view is rebuilt; start at the top.
         current_scroll = 0.0
 
       # Clear previous paginated content
@@ -1084,10 +1097,11 @@ class ChatMigrationEstimatorTool(ctk.CTk):
       self.view_results.update_idletasks()
       try:
         self.view_results._parent_canvas.yview_moveto(current_scroll)
-      except:
+      except (AttributeError, TclError):
+        # Restoring the scroll position is cosmetic; the page is already rendered.
         pass
     except Exception as e:
-      print(f"ERROR in render_paginated_view: {e}")
+      run_logger.log_exception("Error in render_paginated_view", (type(e), e, e.__traceback__))
       ctk.CTkLabel(
           self.paginated_frame,
           text=f"Error rendering batch details: {e}",
@@ -1367,35 +1381,11 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     )
     if f:
       if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
-        self.df_teams_output.to_csv(f, index=False)
+        csv_utils.safe_to_csv(self.df_teams_output, f, index=False)
 
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
       self.export_report(self.last_scan_data)
-
-  def export_logs(self):
-    """Exports logs accumulated so far asynchronously and non-disruptively."""
-    try:
-      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      f = filedialog.asksaveasfilename(
-          parent=self,
-          initialfile=f"logs_{ts}.log",
-          defaultextension=".log",
-          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
-      )
-      if not f:
-        return
-
-      # Logs are flushed to the live run file per line; copy it off the UI thread.
-      def _write_logs_to_disk():
-        try:
-          run_logger.export_to(f)
-        except Exception as e:
-          self.log_msg(f"Failed to export logs to {f}: {e}")
-
-      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
-    except Exception as e:
-      self.log_msg(f"Error initiating log export: {e}")
 
   # ==========================
   # LOGIC & EXECUTION
@@ -1543,8 +1533,9 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     try:
       while not self.log_queue.empty():
         self.update_progress(self.log_queue.get_nowait())
-    except:
-      pass
+    except Exception as exc:
+      # UI dispatch boundary: record the skipped update and keep the pump running.
+      self.log_msg(f"[WARNING] Progress update skipped (reason={type(exc).__name__})")
     finally:
       self.after(100, self.process_log_queue)
 
@@ -1568,6 +1559,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     self.stop_scan_event.clear()
     self.chat_scan_results = None
+    self.id_to_display_name = {}
     run_logger.start_run("chat")
     self.spinners_active = {}
     self.spinner_indices = {}
@@ -1611,18 +1603,38 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
 
       # 1. Preparation
       config = self._get_scan_configuration()
+      self._last_manifest_path = None
+      self._provenance_workload = "chat"
+      self._last_execution_mode = config.mode
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
 
       # 2. Authentication
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
       manager = self._authenticate_if_needed(config)
 
       self.factory = EstimatorFactory(
-          config, manager, None, self.log_msg, self.stop_scan_event, None
+          config,
+          manager,
+          None,
+          self.log_msg,
+          self.stop_scan_event,
+          None,
+          confirm_overprivileged=self._confirm_overprivileged,
       )
 
       # 3. User Discovery
@@ -1650,9 +1662,14 @@ class ChatMigrationEstimatorTool(ctk.CTk):
           start_time,
       )
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
-      print(f"Process failed: {e}")
+      run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
@@ -1759,19 +1776,45 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         raise Exception(
             "Missing Credentials for Delta Scan (CSV missing some columns)."
         )
-    # Determine scopes based on what is missing
+    # Determine scopes based on estimation mode
+    if getattr(config, "mode", "sampling") == "heuristics":
+      required_scopes = ["Reports.Read.All"]
+      allowed_scopes = {"Reports.Read.All"}
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=required_scopes,
+          allowed_scopes=allowed_scopes,
+          confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
+      )
+      self.log_msg(
+          "Heuristics mode active: skipping Graph user discovery "
+          "(only Reports.Read.All is required)."
+      )
+      self.ui_update(
+          "user_discovery",
+          status="Skipped (Heuristics)",
+          count=0,
+          user_count=0,
+      )
+      return [], existing_data
+
     required_scopes = [
-        "User.Read.All", 
-        "Reports.Read.All", 
-        "Chat.Read.All", 
+        "User.Read.All",
+        "Reports.Read.All",
+        "Chat.Read.All",
         "ChannelMessage.Read.All",
         "ChannelSettings.Read.All",
         "TeamMember.Read.All",
         "Group.Read.All",
-        "TeamsActivity.Read.All",
     ]
+    allowed_scopes = set(required_scopes)
 
-    manager.authenticate_all(None, required_scopes=required_scopes)
+    manager.authenticate_all(
+        self.log_msg,
+        required_scopes=required_scopes,
+        allowed_scopes=allowed_scopes,
+        confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
+    )
 
     self.ui_update("user_discovery", status="Fetching...", count=0)
 
@@ -1894,13 +1937,13 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         chunk["name"] = batch_name
         batches.append(chunk)
 
-      from util.db_manager import DatabaseManager
-      with DatabaseManager("data/chat_migration_v2.db") as db:
-        teams_cached = db.get_roster_teams()
-        if teams_cached:
-          for t in teams_cached:
-            if t.get("id") and t.get("displayName"):
-              self.id_to_display_name[t["id"]] = t["displayName"]
+      if hasattr(self, "chat_scan_results") and self.chat_scan_results:
+        team_display_names = self.chat_scan_results.get(
+            "team_display_names", {}
+        )
+        for team_id, display_name in team_display_names.items():
+          if team_id and display_name:
+            self.id_to_display_name[team_id] = display_name
 
       teams_rows = []
       for chunk in all_chunks_with_time:
@@ -1965,15 +2008,16 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     time.sleep(0.5)
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join("outputs", ts)
-    os.makedirs(output_dir, exist_ok=True)
+    output_dir = local_storage.get_outputs_dir(ts)
 
     if hasattr(self, "df_teams_output") and self.df_teams_output is not None:
       teams_report_path = os.path.join(output_dir, f"teams_report_{ts}.csv")
-      self.df_teams_output.to_csv(teams_report_path, index=False)
+      csv_utils.safe_to_csv(self.df_teams_output, teams_report_path, index=False)
+      local_storage.restrict_file_permissions(teams_report_path)
 
-      teams_batches_dir = os.path.join(output_dir, "suggested batches")
-      os.makedirs(teams_batches_dir, exist_ok=True)
+      teams_batches_dir = local_storage.ensure_private_dir(
+          os.path.join(output_dir, "suggested batches")
+      )
       unique_team_batches = self.df_teams_output["Suggested Batch"].unique()
       for batch in unique_team_batches:
         if not batch:
@@ -1982,7 +2026,24 @@ class ChatMigrationEstimatorTool(ctk.CTk):
         batch_export = batch_data[["Source MicrosoftTeamsID", "Source Type"]]
         safe_name = batch.replace(" ", "")
         batch_path = os.path.join(teams_batches_dir, f"{safe_name}.csv")
-        batch_export.to_csv(batch_path, index=False)
+        csv_utils.safe_to_csv(batch_export, batch_path, index=False)
+        local_storage.restrict_file_permissions(batch_path)
+
+    try:
+      self._last_manifest_path = provenance.write_provenance_manifest(
+          output_dir,
+          workload="chat",
+          execution_mode=config.mode,
+          source=config.user_source,
+          scan_mode=provenance.SCAN_MODE_LIVE,
+      )
+      self.log_msg(
+          "Provenance manifest written to:"
+          f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+      )
+    except Exception as manifest_err:  # pylint: disable=broad-except
+      # Provenance is a support signal only; never fail a completed scan over it.
+      self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
 
     result_data = {
         "total_users": 0,
@@ -2005,6 +2066,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
           "total_items": res.get("channel_messages", 0) + res.get("private_chat_messages", 0),
       })
 
+    self.log_msg(TEARDOWN_REMINDER)
     self.ui_update("phase_status", source="plan_generation", status="complete")
     time.sleep(2)
     self.ui_update("complete", data=result_data)
@@ -2045,7 +2107,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
               "ConsistencyLevel": "eventual",
           }
 
-        r = session.get(url, headers=headers)
+        r = session.get(url, headers=headers, timeout=csv_utils.DEFAULT_HTTP_TIMEOUT)
         if r.status_code != 200:
           break
         d = r.json()
@@ -2059,45 +2121,15 @@ class ChatMigrationEstimatorTool(ctk.CTk):
     return users
 
   def _resolve_from_csv(self, manager, emails, url=None):
-    if not emails:
-      return []
-    resolved = []
-    if url is None:
-      url = (
-          "{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-          " '{cln}'&$select=id,userPrincipalName"
-      )
-
-    def resolve_one(email):
-      if self.stop_scan_event.is_set():
-        return None
-      token_data = manager.get_valid_token_slot()
-      t = token_data["token"]
-      s = manager.get_session()
-      h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
-      try:
-        cln = email.replace("'", "''")
-        u = url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)
-        r = s.get(u, headers=h)
-        if r.status_code == 200 and r.json().get("value"):
-          return r.json()["value"][0]
-      except:
-        pass
-      finally:
-        manager.return_token_slot(token_data)
-
-    with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-      futures = [exc.submit(resolve_one, e) for e in emails]
-      for f in as_completed(futures):
-        if self.stop_scan_event.is_set():
-          break
-        res = f.result()
-        if res:
-          resolved.append(res)
-          self.ui_update(
-              "user_discovery", count=len(resolved), status="Resolving CSV..."
-          )
-    return resolved
+    return csv_utils.resolve_users_from_csv(
+        manager,
+        emails,
+        stop_event=self.stop_scan_event,
+        log_func=self.log_msg,
+        ui_update=self.ui_update,
+        url=url,
+        entity_label="user",
+    )
 
   def _run_chat_phase(self, config: ScanConfig, stats: Dict[str, int]) -> None:
     """Hooks and orchestrates the encapsulated chat estimating lifecycle."""
@@ -2138,7 +2170,7 @@ class ChatMigrationEstimatorTool(ctk.CTk):
 
     except Exception as e:
       self.log_msg(f"Critical integration trap within Chat phase: {e}")
-      import traceback
-
-      traceback.print_exc()
-
+      run_logger.log_exception(
+          "Critical integration trap within Chat phase",
+          (type(e), e, e.__traceback__),
+      )

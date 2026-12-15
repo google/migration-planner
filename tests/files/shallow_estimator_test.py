@@ -1567,7 +1567,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
       self.responses = responses
       self.requested = []
 
-    def get(self, url, headers=None, timeout=None):
+    def get(self, url, headers=None, timeout=None, allow_redirects=None):
+      del headers, timeout, allow_redirects
       self.requested.append(url)
       for fragment, resp in self.responses.items():
         if fragment in url:
@@ -1582,6 +1583,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
       def __init__(self, **kwargs):
         self.session = test._FakeSession({"sites/root": graph_resp})
         test.graph_session = self.session
+        self.token_session = test._FakeSession({})
+        test.graph_token_session = self.token_session
 
       def __enter__(self):
         return self
@@ -1600,8 +1603,10 @@ class ValidateCertificateAuthTest(unittest.TestCase):
         self.apps = list(zip(kwargs["client_ids"], kwargs["client_secrets"]))
         self.session = test._FakeSession({"/_api/web": sp_resp})
         test.sp_session = self.session
+        self.token_session = test._FakeSession({})
+        test.sp_token_session = self.token_session
 
-      def load_or_generate_all_certificates(self, current_logger=None):
+      def load_all_certificates(self, current_logger=None):
         return []
 
       def ensure_domain_authenticated(self, domain, current_logger=None):
@@ -1622,8 +1627,8 @@ class ValidateCertificateAuthTest(unittest.TestCase):
         graph_resp, sp_resp, cert_error, cert_exception
     )
     config = mock.Mock(
-        tenant_id="tenant",
-        client_ids=["client-1"],
+        tenant_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        client_ids=["11111111-2222-3333-4444-555555555555"],
         client_secrets=["secret-1"],
         retries=1,
         backoff=1,
@@ -1642,6 +1647,28 @@ class ValidateCertificateAuthTest(unittest.TestCase):
     self.assertEqual(
         self.sp_session.requested,
         ["https://contoso.sharepoint.com/_api/web?$select=Title"],
+    )
+
+  def test_preflight_retry_policy_covers_both_sessions_of_each_manager(self):
+    from ui.files_shallow import shallow_ui_helpers
+
+    with mock.patch.object(
+        shallow_ui_helpers, "_apply_preflight_retry_policy"
+    ) as apply_policy:
+      ok, _ = self._run(
+          MockResponse(200, {"webUrl": "https://contoso.sharepoint.com"}),
+          MockResponse(200, {"Title": "Root"}),
+      )
+
+    self.assertTrue(ok)
+    self.assertEqual(
+        apply_policy.call_args_list,
+        [
+            mock.call(self.graph_session),
+            mock.call(self.graph_token_session),
+            mock.call(self.sp_session),
+            mock.call(self.sp_token_session),
+        ],
     )
 
   def test_certificate_token_failure_is_reported(self):
@@ -1813,8 +1840,51 @@ class ValidateCertificateAuthTest(unittest.TestCase):
     self.assertEqual(retry.total, shallow_ui_helpers.PREFLIGHT_MAX_RETRIES)
     session.close()
 
+  def test_missing_or_mismatched_credentials_fail_fast_without_blocking(self):
+    from ui.files_shallow import shallow_ui_helpers
+    from util.auth_manager import TokenManager
+    from util.files_shallow.cert_token_manager import CertTokenManager
+
+    invalid_configs = [
+        mock.Mock(tenant_id="", client_ids=[], client_secrets=[], retries=1, backoff=1),
+        mock.Mock(tenant_id="tenant", client_ids=[], client_secrets=["sec"], retries=1, backoff=1),
+        mock.Mock(tenant_id="tenant", client_ids=["cid"], client_secrets=[], retries=1, backoff=1),
+        mock.Mock(tenant_id="", client_ids=["cid"], client_secrets=["sec"], retries=1, backoff=1),
+        mock.Mock(tenant_id="tenant", client_ids=["c1", "c2"], client_secrets=["s1"], retries=1, backoff=1),
+    ]
+    for cfg in invalid_configs:
+      ok, detail = shallow_ui_helpers.validate_certificate_auth(cfg)
+      self.assertFalse(ok)
+      self.assertTrue(detail)
+
+      with mock.patch.object(shallow_ui_helpers.messagebox, "showerror") as mock_err:
+        proceed = shallow_ui_helpers.ensure_certificates_and_prompt(
+            mock.Mock(), cfg, mock.Mock()
+        )
+        self.assertFalse(proceed)
+        mock_err.assert_called_once()
+
+    # TokenManager keeps its original no-op sign-in for blank credentials (the
+    # Exchange ETA-only path relies on it) but never deadlocks on checkout, and
+    # UrlInvoker turns that into a logged error instead of UnboundLocalError.
+    from util.connectors import UrlInvoker
+
+    with TokenManager("", [], [], concurrency=1, retries=1, backoff=1) as tm:
+      tm.authenticate_all()  # No apps: no network call and no exception.
+      with self.assertRaises(RuntimeError):
+        tm.get_valid_token_slot()
+      logged = []
+      responses = UrlInvoker(tm, 1, 1, 0, 0).invoke(
+          "https://graph.microsoft.com/v1.0", [], logged.append, context="test"
+      )
+      self.assertEqual(responses, [])
+      self.assertTrue(any("No authenticated token slots" in line for line in logged), logged)
+
+    with CertTokenManager("", [], [], concurrency=1, retries=1, backoff=1) as ctm:
+      with self.assertRaises(ValueError):
+        ctm.ensure_domain_authenticated("contoso.sharepoint.com")
+
 
 if __name__ == "__main__":
   unittest.main()
-
 

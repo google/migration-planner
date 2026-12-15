@@ -10,7 +10,7 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
 
     def setUp(self):
         self.mock_url_invoker = MagicMock(spec=UrlInvoker)
-        
+
         self.config = ScanConfig(
             tenant_id="test-tenant",
             client_ids=["test-client"],
@@ -31,7 +31,7 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
             backoff=1,
             eta_max_users=5
         )
-        
+
         self.stop_event = threading.Event()
         self.estimator = EOSharedMailBoxEstimator(
             config=self.config,
@@ -71,9 +71,9 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1", "user2"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 5, "user2": 0})
         self.assertEqual(len(failures), 0)
 
@@ -98,9 +98,9 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.FAILURE_STATUS_CODE_ERROR)
@@ -122,9 +122,9 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})          # By default the user Purpose should be assumed to be user.
         self.assertEqual(len(failures), 1)              # But a failure should be reported for transparency
         self.assertEqual(failures[0]["type"], FailureType.INVALID_DATA)
@@ -157,9 +157,9 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})          # By default the count should be estimated to be 0 in case of missing count
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.INVALID_DATA)
@@ -174,9 +174,9 @@ class TestEOSharedMailBoxEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.INVALID_DATA)

@@ -13,11 +13,40 @@ import threading
 from util.monitoring import ResourceMonitor
 from estimators.factory import EstimatorFactory
 from util.enums import FailureType
+from util import csv_utils
+from util import local_storage
+from util.scope_validator import ScopeRequirement, TEARDOWN_REMINDER
+from util.scope_validator import PermissionsNotConfirmedError
+from util import dependency_guard
+from util import provenance
 from util import run_logger
+from util import security_validators
 import json
 import pandas as pd
 import math
 import re
+
+ENCRYPTED_FILES_TOOLTIP_TEXT = (
+    "Deep Scan only. Enabling this option temporarily downloads up to the "
+    "first 10 KB of each file's content into memory to check RMS/MIP "
+    "encryption headers and discards those bytes immediately without writing "
+    "them to disk. Causes performance degradation."
+)
+
+ENCRYPTED_FILES_CONSENT_TITLE = "Data Access & Performance Consent"
+ENCRYPTED_FILES_CONSENT_MSG = (
+    "Enabling 'Scan for Encrypted Files (RMS/MIP)' goes beyond standard "
+    "metadata-only scanning.\n\n"
+    "Data Access Notice: To detect RMS/MIP protection, this tool temporarily "
+    "downloads up to the first 10 KB (10,240 bytes) of each file's content "
+    "into local memory to inspect encryption headers. Those bytes are "
+    "discarded immediately after inspection and are never written to disk "
+    "or transmitted externally.\n\n"
+    "Performance Impact: This requires an additional request per file and "
+    "will cause significant performance degradation. Enable this only if you "
+    "need to identify RMS/MIP protected files.\n\n"
+    "Do you consent to this file content inspection and wish to continue?"
+)
 
 def format_range(low, high):
   def format_boundary(kb_val):
@@ -77,6 +106,28 @@ def get_license_fallback_banner_text(data):
   )
 
 
+# Graph permissions a Files scan may use, for every sign-in of a Files run.
+FILES_ALLOWED_ROLES = frozenset({
+    "Sites.Read.All",
+    "Sites.Selected",
+    "LicenseAssignment.Read.All",
+})
+
+
+def required_site_scope(config):
+  """Returns the Graph site permission a Files scan sign-in must carry.
+
+  Sites.Selected is enough only when the scan reads the sites listed in a CSV.
+  A tenant-wide scan needs Sites.Read.All, even if a CSV path is still filled
+  in from an earlier run.
+  """
+  if getattr(config, "user_source", None) == "csv" and getattr(
+      config, "csv_path", None
+  ):
+    return ScopeRequirement("Sites.Selected", alternatives=("Sites.Read.All",))
+  return "Sites.Read.All"
+
+
 class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def __init__(self):
     try:
@@ -87,6 +138,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     super().__init__()
     self.factory = None
     self._runtime_summary_logged = False
+    # Certificates used by the current run, for the completion reminder.
+    self.certificate_reminders = []
+    self.pending_legacy_certificates = []
+    self.certificate_local_copies_removed = False
 
   def setup_variables(self):
     super().setup_variables()
@@ -101,10 +156,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.parallel_batches = ctk.IntVar(value=5)
 
   def _is_valid_email(self, val):
-    return bool(re.match(r'^[^@]+@[^@]+\.[^@]+$', val))
+    return isinstance(val, str) and bool(
+        re.fullmatch(r'[^@\s:/\\?]+@[^@\s:/\\?#]+\.[^@\s:/\\?#]+', val)
+    )
 
   def _is_valid_url(self, val):
-    return val.startswith("http://") or val.startswith("https://")
+    try:
+      security_validators.validate_sharepoint_url(val)
+      return True
+    except ValueError:
+      return False
 
   # ==========================
   # VIEW: CONFIGURATION
@@ -181,7 +242,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
     # Shallow Scan Toggle
     shallow_ui_helpers.build_shallow_scan_toggle(self, ctk)
-    
+
     # Site Options
     ctk.CTkLabel(
         self.adv_frame,
@@ -189,10 +250,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         font=FONT_BODY_BOLD,
         text_color=COLOR_TEXT_MAIN,
     ).pack(anchor="w", padx=15, pady=(10, 5))
-    
+
     site_options_frame = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
     site_options_frame.pack(fill="x", padx=15)
-    
+
     self.cb_personal_sites = ctk.CTkCheckBox(
         site_options_frame,
         text="Personal Sites (OneDrive)",
@@ -202,7 +263,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         border_color=COLOR_TEXT_SUB,
     )
     self.cb_personal_sites.pack(side="left", padx=10)
-    
+
     self.cb_sharepoint_sites = ctk.CTkCheckBox(
         site_options_frame,
         text="SharePoint Sites",
@@ -253,6 +314,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         border_color=COLOR_TEXT_SUB,
     )
     self.cb_encrypted_files.pack(side="left", padx=10)
+    self.cb_encrypted_files_tooltip = ui_utils.ToolTip(
+        self.cb_encrypted_files, ENCRYPTED_FILES_TOOLTIP_TEXT
+    )
 
     self.cb_depth_report = ctk.CTkCheckBox(
         additional_settings_frame,
@@ -265,7 +329,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.cb_depth_report.pack(side="left", padx=10)
 
     shallow_ui_helpers.on_shallow_scan_toggle(self)
-    
+
     # Concurrency settings
     ui_utils.build_concurrency_settings_slider(self, ctk, useConcurrencyHeading=True)
 
@@ -452,21 +516,21 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             max_depth = msg.get("maxDepth", 0)
             folder_exceeding = msg.get("folderCountExceedingDepthLimit", 0)
             file_exceeding = msg.get("fileCountExceedingDepthLimit", 0)
-            
+
             text_parts = []
             if folder_count > 0 or file_count > 0:
                 text_parts.append(f"Folders: {folder_count}")
                 text_parts.append(f"Files: {file_count}")
                 text_parts.append(f"Max Depth: {max_depth}")
-            
+
             if folder_exceeding > 0 or file_exceeding > 0:
                 text_parts.append(f"Folders with Depth > Limit: {folder_exceeding}")
                 text_parts.append(f"Files with Depth > Limit: {file_exceeding}")
-                
+
             skipped_folders = msg.get("skippedFolderCount", 0)
             if skipped_folders > 0:
                 text_parts.append(f"Skipped Roots: {skipped_folders}")
-                
+
             final_text = " | ".join(main_part + text_parts)
             widget_lbl = self.prog_widgets[source]["lbl"]
             if widget_lbl.winfo_exists():
@@ -483,7 +547,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def _try_get_metrics_from_csv_report(self, config):
     if self.user_source.get() != "csv" or not config.csv_path or not os.path.exists(config.csv_path):
       return None
-      
+
     try:
       df = pd.read_csv(config.csv_path, keep_default_na=False)
     except Exception:
@@ -556,7 +620,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     has_version_cols = versions_corpus_col in df.columns and versions_files_col in df.columns
     version_rows = 0
     version_fallback_rows = 0
-    
+
     for _, row in df.iterrows():
       site_id = str(row[id_col]).strip()
       folder_cnt = _safe_int(row.get("Folder Count", 0))
@@ -568,12 +632,12 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       dl_cnt = _safe_int(row.get("DL Count", 0))
       failed_dl_cnt = _safe_int(row.get("Failed DL Count", 0))
-      
+
       if "/personal/" in site_id.lower():
         personal_dl_total += dl_cnt
       else:
         team_dl_total += dl_cnt
-        
+
       site_metrics[site_id] = {
           "subsiteCount": _safe_int(row.get("Subsite Count", 0)),
           "dlCount": dl_cnt,
@@ -613,7 +677,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
     self.skipped_actual_scan = True
     dl_total = personal_dl_total + team_dl_total
-    
+
     report_metrics = {
         "isShallowScan": is_shallow_report,
         "siteMetrics": site_metrics,
@@ -679,7 +743,19 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.log_msg("Fetching tenant licenses for ETA calculation...")
     try:
       manager = self.factory.get_manager()
-      manager.authenticate_all(self.log_msg, required_scopes=["LicenseAssignment.Read.All"])
+      # For an uploaded site report this is the only sign-in of the run, so
+      # it compares the token against the Files permissions as well.
+      # Read from __dict__: a plain attribute lookup on a Tk widget falls
+      # through to the Tcl interpreter when the attribute is not set.
+      manager.authenticate_all(
+          self.log_msg,
+          required_scopes=["LicenseAssignment.Read.All"],
+          allowed_scopes=set(FILES_ALLOWED_ROLES),
+          confirm_overprivileged=self.__dict__.get("_confirm_overprivileged"),
+      )
+    except PermissionsNotConfirmedError:
+      # The user chose to stop; execute_migration_scan ends the run.
+      raise
     except ValueError as err:
       self.log_msg(f"[ERROR] License fetch skipped: {err}")
       return {"fetchError": "app is missing the LicenseAssignment.Read.All permission"}
@@ -699,16 +775,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def _get_input_from_csv_if_uploaded(self, config):
     if self.user_source.get() != "csv":
       return {}
-      
+
     if not config.csv_path or not os.path.exists(config.csv_path):
       raise Exception("CSV path invalid or file not found.")
-    
+
     df_input = pd.read_csv(config.csv_path)
     df_input.columns = df_input.columns.str.strip()
-    
+
     include_personal = self.include_personal_sites.get()
     include_team = self.include_team_sites.get()
-    
+
     email_ids = []
     site_urls = []
 
@@ -720,7 +796,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         return "sharepoint"
       else:
         raise ValueError(f"Invalid entity type: {val}")
-    
+
     for _, row in df_input.iterrows():
       entity = str(row["Entity"]).strip()
       row_type = _get_entity_type(entity)
@@ -728,7 +804,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         email_ids.append(entity)
       elif row_type == "sharepoint":
         site_urls.append(entity)
-        
+
     return {"emailIds": email_ids, "siteUrls": site_urls}
 
   def _get_display_name(
@@ -742,6 +818,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
@@ -767,20 +848,43 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       }
 
       self.id_to_display_name = id_to_display
-      self.factory = EstimatorFactory(config, logger=self.log_msg, stop_event=self.stop_scan_event, id_to_display_name=id_to_display)
-      
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
+      self.factory = EstimatorFactory(
+          config,
+          logger=self.log_msg,
+          stop_event=self.stop_scan_event,
+          id_to_display_name=id_to_display,
+          confirm_overprivileged=self._confirm_overprivileged,
+      )
+
       self.skipped_actual_scan = False
+      self._last_manifest_path = None
+      self._provenance_workload = "files"
+      self._last_execution_mode = "shallow_scan" if config.shallow_scan else "deep_scan"
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
+      self._last_watermark = None
       file_metrics = self._try_get_metrics_from_csv_report(config)
+      loaded_from_csv_report = file_metrics is not None
+      if loaded_from_csv_report:
+        self._last_execution_mode = "csv_recalculate"
+        self._last_scan_mode = provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+        self._last_watermark = provenance.UPLOADED_REPORT_WATERMARK
+        self.log_msg(
+            f"Scan provenance: {self._last_scan_mode} "
+            f"({provenance.UPLOADED_REPORT_WATERMARK})"
+        )
       failures = []
       if file_metrics is None:
         manager = self.factory.get_manager()
         manager.authenticate_all(
             self.log_msg,
-            required_scopes=[
-                "Sites.Read.All",
-                "Files.Read.All",
-                "LicenseAssignment.Read.All",
-            ],
+            required_scopes=[required_site_scope(config)],
+            allowed_scopes=set(FILES_ALLOWED_ROLES),
+            confirm_overprivileged=self._confirm_overprivileged,
         )
         if config.shallow_scan:
           estimator = self.factory.get_shallow_files_estimator(
@@ -840,7 +944,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       # ==========================================
       t_plan_gen_start = time.time()
       self.ui_update("scan_progress", source="plan_generation", progress=0.5, status="running", extra_text="Calculating migration batches...")
-      
+
       # Extract siteMetrics and build DataFrame
       site_metrics = file_metrics.get("siteMetrics", {})
       if not site_metrics:
@@ -914,17 +1018,17 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if getattr(self, "val_scan_encrypted_files", False):
             row_data["Encrypted File Count"] = s_data.get("encryptedFileCount", 0)
             row_data["Encrypted File Size"] = s_data.get("encryptedFileSize", 0)
-            
+
         site_data.append(row_data)
       df = pd.DataFrame(site_data)
-      
+
       if self.show_eta:
         df_final, batches_list, total_eta, buckets = (
             shallow_ui_helpers.calculate_shallow_scan_batches(
                 self, df, file_metrics.get("licenseMetrics", {})
             )
         )
-        
+
         file_metrics["batches"] = batches_list
         file_metrics["buckets"] = buckets
         file_metrics["total_eta"] = total_eta
@@ -956,11 +1060,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           status="running",
           extra_text="Generating reports..."
       )
-      
+
       ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      output_dir = os.path.join("outputs", ts)
-      os.makedirs(output_dir, exist_ok=True)
-      
+      output_dir = local_storage.get_outputs_dir(ts)
+
       report_path = os.path.join(output_dir, f"site_report_{ts}.csv")
 
       monitor.stop()
@@ -989,7 +1092,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       self.log_msg(f"CPU Avg/Peak: {avg_cpu:.1f}% / {max_cpu:.1f}%")
       self.log_msg(f"RAM Avg/Peak: {avg_ram:.1f}% / {max_ram:.1f}%")
       self.log_msg("=" * 40)
-      
+
       # Create resolved copy of DataFrame for export to CSV and batches
       df_output = base_df.copy()
       original_site_ids = df_output["Site Id"].copy()
@@ -1008,19 +1111,22 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       df_output.rename(columns={"Site Id": "Site URL/Name"}, inplace=True)
       if "Resource Count" in df_output.columns:
         df_output.drop(columns=["Resource Count"], inplace=True)
-      
-      df_output.to_csv(report_path, index=False)
-      
-      batches_dir = os.path.join(output_dir, "suggested_batches")
-      os.makedirs(batches_dir, exist_ok=True)
+
+      csv_utils.safe_to_csv(df_output, report_path, index=False)
+      local_storage.restrict_file_permissions(report_path)
+
+      batches_dir = local_storage.ensure_private_dir(
+          os.path.join(output_dir, "suggested_batches")
+      )
 
       # Export AMR map if available
       if "folderAmrBatchSplit" in file_metrics and file_metrics["folderAmrBatchSplit"]:
           amr_path = os.path.join(batches_dir, "depth_report.csv")
           amr_df = pd.DataFrame(file_metrics["folderAmrBatchSplit"])
-          amr_df.to_csv(amr_path, index=False)
+          csv_utils.safe_to_csv(amr_df, amr_path, index=False)
+          local_storage.restrict_file_permissions(amr_path)
           self.log_msg(f"Depth report exported to: {amr_path}")
-      
+
       def _build_entity_export(rows):
         mapping = file_metrics.get("siteIdToMail")
         if mapping:
@@ -1038,7 +1144,8 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           batch_export = _build_entity_export(batch_data)
           safe_name = batch.replace(" ", "")
           batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-          batch_export.to_csv(batch_path, index=False)
+          csv_utils.safe_to_csv(batch_export, batch_path, index=False)
+          local_storage.restrict_file_permissions(batch_path)
 
       # Sites with >500k-item entities are planned into regular batches above and
       # additionally listed here, since those entities must be split before migration.
@@ -1047,20 +1154,69 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         deep_scan_path = os.path.join(
             batches_dir, shallow_ui_helpers.DEEP_SCAN_RECOMMENDED_FILENAME
         )
-        _build_entity_export(df_output[deep_scan_mask]).to_csv(deep_scan_path, index=False)
+        csv_utils.safe_to_csv(
+            _build_entity_export(df_output[deep_scan_mask]),
+            deep_scan_path,
+            index=False,
+        )
+        local_storage.restrict_file_permissions(deep_scan_path)
         self.log_msg(f"Deep Scan recommended sites exported to: {deep_scan_path}")
-      
+
+      if loaded_from_csv_report:
+        exec_mode = "csv_recalculate"
+        scan_mode = provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+        watermark = provenance.UPLOADED_REPORT_WATERMARK
+      elif is_shallow_mode:
+        exec_mode = "shallow_scan"
+        scan_mode = provenance.SCAN_MODE_LIVE
+        watermark = None
+      else:
+        exec_mode = "deep_scan"
+        scan_mode = provenance.SCAN_MODE_LIVE
+        watermark = None
+      self._last_execution_mode = exec_mode
+      self._last_scan_mode = scan_mode
+      self._last_watermark = watermark
+      file_metrics["scan_mode"] = scan_mode
+      if watermark:
+        file_metrics["watermark"] = watermark
+      try:
+        self._last_manifest_path = provenance.write_provenance_manifest(
+            output_dir,
+            workload="files",
+            execution_mode=exec_mode,
+            source=config.user_source,
+            scan_mode=scan_mode,
+            watermark=watermark,
+        )
+        self.log_msg(
+            "Provenance manifest written to:"
+            f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+        )
+      except Exception as manifest_err:  # pylint: disable=broad-except
+        # Provenance is a support signal only; never fail a completed scan over it.
+        self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
+
+      self.log_msg(TEARDOWN_REMINDER)
+      for reminder_line in shallow_ui_helpers.certificate_reminder_lines(self):
+        self.log_msg(reminder_line)
       self.ui_update("phase_status", source="plan_generation", status="complete")
       time.sleep(2)
       self.ui_update("complete", data=file_metrics)
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
         monitor.stop()
-    
+      shallow_ui_helpers.close_scan_certificate_manager(self)
+
   # ==========================
   # VIEW: PROGRESS
   # ==========================
@@ -1072,8 +1228,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
+    self._clear_log_footer_controls()
 
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
@@ -1085,20 +1240,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-    self.btn_export_logs = ctk.CTkButton(
-        self.footer,
-        text="Export logs",
-        command=self.export_logs,
-        fg_color=COLOR_TONAL_BG,
-        text_color=COLOR_TONAL_TEXT,
-        hover_color=COLOR_TONAL_HOVER,
-        border_width=0,
-        font=FONT_BODY_BOLD,
-        width=120,
-        height=40,
-        corner_radius=20,
-    )
-    self.btn_export_logs.pack(side="right", pady=15)
+    self._mount_export_log_controls()
 
   def stop_scan_logic(self):
     self.btn_action_primary.configure(state="disabled", text="Stopping scan...")
@@ -1320,14 +1462,14 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def create_batch_bar(self, parent, batch, max_eta):
     f = ctk.CTkFrame(parent, fg_color="transparent")
     f.pack(fill="x", padx=20, pady=8)
-    
+
     sites_str = self.format_metric(batch.get("sites", 0))
     dl_count = self.format_metric(batch.get("dl_count", 0))
     folders_str = self.format_metric(batch.get("folder_count", 0))
     files_str = self.format_metric(batch.get("file_count", 0))
     shortcuts_str = self.format_metric(batch.get("shortcut_count", 0))
     size_str = self.format_size(batch.get("corpus_size", 0))
-    
+
     info = (
         f"{batch['name']} - {sites_str} 🏢  |  {dl_count} 📦  |  {folders_str} 📁  |  {files_str} 📄  |  {shortcuts_str} 🔗  |  {size_str} 💾"
     )
@@ -1400,6 +1542,15 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               text_color=COLOR_TEXT_MAIN,
           ).pack(anchor="w", padx=10, pady=(0, 10))
 
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+          ui_utils.render_unverified_input_banner(
+              self.view_results,
+              ctk,
+              watermark_text=data.get(
+                  "watermark", provenance.UPLOADED_REPORT_WATERMARK
+              ),
+          )
+
       rec_text = shallow_ui_helpers.get_large_resource_banner_text(self, data)
       if rec_text:
           ctk.CTkLabel(
@@ -1419,6 +1570,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               text_color=COLOR_TEXT_MAIN,
               justify="left",
           ).pack(anchor="w", padx=10, pady=(0, 10))
+
+      shallow_ui_helpers.build_certificate_reminder_banner(
+          self, self.view_results, ctk
+      )
 
       # Cards for simple metrics
       card_frame = ctk.CTkFrame(self.view_results, fg_color="transparent")
@@ -1541,28 +1696,28 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               font=FONT_HEADER_SMALL,
               text_color=COLOR_TEXT_MAIN,
           ).pack(anchor="w", padx=10, pady=(20, 5))
-          
+
           dist_frame = ctk.CTkFrame(self.view_results, fg_color=COLOR_SURFACE, corner_radius=12, border_color=COLOR_OUTLINE_LIGHT, border_width=1)
           dist_frame.pack(fill="x", padx=10, pady=5)
-          
+
           buckets = dist_data.get("Buckets", dist_data.get("buckets", []))
-          
+
           # Header Row
           header_frame = ctk.CTkFrame(dist_frame, fg_color="transparent")
           header_frame.pack(fill="x", padx=15, pady=(10, 5))
           ctk.CTkLabel(header_frame, text="Range", font=FONT_BODY_BOLD, text_color=COLOR_TEXT_MAIN, width=200, anchor="w").pack(side="left")
           ctk.CTkLabel(header_frame, text="Count", font=FONT_BODY_BOLD, text_color=COLOR_TEXT_MAIN, width=150, anchor="w").pack(side="left")
-          
+
           # Data Rows
           for bucket in buckets:
               range_vals = bucket.get("sizeRange", (0, 0))
               range_str = format_range(range_vals[0], range_vals[1])
               file_ids = bucket.get("fileIDs", [])
               count = bucket.get("count", len(file_ids))
-              
+
               row_frame = ctk.CTkFrame(dist_frame, fg_color="transparent")
               row_frame.pack(fill="x", padx=15, pady=3)
-              
+
               ctk.CTkLabel(row_frame, text=range_str, font=FONT_BODY_MEDIUM, text_color=COLOR_TEXT_SUB, width=200, anchor="w").pack(side="left")
               ctk.CTkLabel(row_frame, text=f"{count:,}", font=FONT_BODY_MEDIUM, text_color=COLOR_TEXT_SUB, width=150, anchor="w").pack(side="left")
 
@@ -1622,8 +1777,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -1635,20 +1789,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -1786,11 +1927,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if not self._is_valid_email(entity) and not self._is_valid_url(entity):
           messagebox.showerror("Validation Error", f"Row {idx+2}: Entity '{entity}' is not a valid UPN/Email ID or Site Collection URL.")
           raise ValueError(f"Invalid Email ID / Site Collection Url at row {idx+2}")
-        
+
         if self._is_valid_email(entity) and not include_personal:
           messagebox.showerror("Validation Error", f"Row {idx+2}: Entity '{entity}' is a UPN/Email ID. Please enable Include Personal Sites in the config.")
           raise ValueError(f"Unexpected Email ID at row {idx+2}")
-        
+
         if self._is_valid_url(entity) and not include_team:
           messagebox.showerror("Validation Error", f"Row {idx+2}: Entity '{entity}' is a Site Collection URL. Please enable Include Sharepoint Sites in the config.")
           raise ValueError(f"Unexpected Site Collection URL at row {idx+2}")
@@ -1798,15 +1939,15 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def export_current_report(self):
     if not hasattr(self, "last_scan_data"):
       return
-    
+
     data = self.last_scan_data
-    
+
     # Exclude complex structures for summary
     summary_data = {k: v for k, v in data.items() if k not in [
-        "driveMetrics", 
-        "licenseMetrics", 
-        "siteMetrics", 
-        "tenantLevelFileSizeDistribution", 
+        "driveMetrics",
+        "licenseMetrics",
+        "siteMetrics",
+        "tenantLevelFileSizeDistribution",
         "tenantLevelLargeResources",
         "maxFolderDepth",
         "maxSubsiteDepth",
@@ -1817,23 +1958,23 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         "df"
       ]
     }
-    
+
     from tkinter import filedialog
     from datetime import datetime
     import csv
     import json
-    
+
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     f = filedialog.asksaveasfilename(
         initialfile=f"migration_report_{ts}.csv", defaultextension=".csv"
     )
-    
+
     if not f:
       return
-        
+
     with open(f, "w", newline="", encoding="utf-8") as csvfile:
-      writer = csv.writer(csvfile)
-      
+      writer = csv_utils.SafeCsvWriter(csv.writer(csvfile))
+
       # Section 1: Summary Metrics
       writer.writerow(["Summary Metrics", "Value"])
       include_recycle = getattr(self, "val_include_recycle_bin_contents", False)
@@ -1846,7 +1987,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if note_parts:
           note_text = f"Note: {' and '.join(note_parts)} are accounted for in Corpus Size calculations but will not be migrated."
           writer.writerow([note_text])
-      
+
       total_corpus_size = sum([entry.get('totalSize', 0) for entry in data.get('siteMetrics', {}).values()])
       summary_rows = [
           ("Total Corpus Size", self.format_size(total_corpus_size)),
@@ -1883,7 +2024,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               ("Total Encrypted File Size", self.format_size(total_encrypted_size)),
               ("Total Encrypted File Count", total_encrypted_count),
           ])
-      
+
       is_shallow_export = bool(data.get("isShallowScan"))
       summary_rows.extend([
           ("Site Collection Count", data.get("siteCount", 0)),
@@ -1912,21 +2053,29 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           ("Large Resource Count (Entities with >500k items)", data.get("tenantLevelLargeResourceCount", 0)),
           ("Total Scan Runtime", data.get("total_runtime", "N/A"))
       ])
-      
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+        watermark_text = data.get(
+            "watermark", provenance.UPLOADED_REPORT_WATERMARK
+        )
+        summary_rows.append((
+            "Scan Provenance",
+            f"{provenance.SCAN_MODE_PREFILLED_CSV_BYPASS} - {watermark_text}",
+        ))
+
       for label, val in summary_rows:
           writer.writerow([label, val])
-      
+
       writer.writerow([]) # Blank line separator
-      
+
       # Section 2: License Metrics
       license_data = data.get("licenseMetrics", {})
       writer.writerow(["Total License Count", license_data.get("totalAllotedUnits", {}).get("User", 0) + license_data.get("totalAllotedUnits", {}).get("Company", 0)])
       license_note = get_license_fallback_banner_text(data)
       if license_note:
         writer.writerow([license_note.replace("⚠️ ", "Note: ", 1)])
-      
+
       writer.writerow([]) # Blank line separator
-      
+
       # Section 3: File Size Distribution
       if not data.get("isShallowScan"):
         writer.writerow(["File Size Distribution", ""])
@@ -1938,9 +2087,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           range_str = format_range(range_vals[0], range_vals[1])
           count = bucket.get("count", 0)
           writer.writerow([range_str, count])
-          
+
         writer.writerow([]) # Blank line separator
-      
+
       # Section 4: Large Resources
       if len(data.get("tenantLevelLargeResources", [])) > 0:
         weights = {
@@ -1958,7 +2107,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             self._get_display_name(res.get("Id", res.get("id", ""))),
             res.get("subTreeCount", 0)
         ])
-        
+
         writer.writerow([]) # Blank line separator
 
       if len(data.get("siteMetrics", {}).items()) > 0:
@@ -2001,14 +2150,14 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             raise Exception(f"Invalid Site Type found for site {key}")
 
         df = data.get("df")
-        
+
         site_metric_arr = [personal_site_metrics, team_site_metrics]
         headers_arr = ["Personal (OneDrive) Sites", "SharePoint Sites"]
 
         for idx in range(0, len(site_metric_arr)):
           if len(site_metric_arr[idx]) == 0:
             continue
-            
+
           writer.writerow([headers_arr[idx]])
           curr_site_metrics = site_metric_arr[idx]
 
@@ -2026,7 +2175,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             )
             if "siteIdToMail" not in data:
               row = [
-                  self._get_display_name(site_id), 
+                  self._get_display_name(site_id),
                   s_data.get("subsiteCount", 0),
                   *site_dl_vals,
                   s_data.get("listCount", 0),
@@ -2045,7 +2194,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
                 ])
             else:
               row = [
-                self._get_display_name(site_id), 
+                self._get_display_name(site_id),
                 data.get("siteIdToMail", {}).get(site_id, ""),
                 s_data.get("subsiteCount", 0),
                 *site_dl_vals,
@@ -2085,7 +2234,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             if self.show_eta:
               row.append(batch_name)
             writer.writerow(row)
-          
+
           writer.writerow([]) # Blank line separator
 
   def _get_scan_configuration(self):
@@ -2100,7 +2249,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     config.shallow_scan = getattr(self, "val_shallow_scan", False)
     return config
 
-  def start_scan(self):    
+  def start_scan(self):
     if not self.include_personal_sites.get() and not self.include_team_sites.get():
       messagebox.showerror("Validation Error", "At least one site type (Personal (OneDrive) or SharePoint) must be selected!")
       return
@@ -2124,7 +2273,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
     # ETA to be shown for all combinations now
     self.show_eta = os.environ.get("SHOW_ETA", "true").lower() == "true"
-    
+
     if self.user_source.get() == "csv":
       self._validate_csv()
 
@@ -2138,6 +2287,18 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.val_generate_folder_amr_map = self.generate_folder_amr_map.get()
     self.val_eta_max_users = self.eta_max_users.get()
     self.val_parallel_batches = self.parallel_batches.get()
+
+    config = self._get_scan_configuration()
+    # Detection only: restore the flag this parse sets so that cancelling below
+    # leaves no stale state (the scan thread recomputes it).
+    prev_skipped_actual_scan = getattr(self, "skipped_actual_scan", False)
+    is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
+    self.skipped_actual_scan = prev_skipped_actual_scan
+    if not is_report_upload:
+      cred_error = shallow_ui_helpers.validate_credentials(config)
+      if cred_error:
+        messagebox.showerror("Validation Error", cred_error, parent=self)
+        return
 
     # Shallow Scan estimates versions from StorageMetrics at no extra cost.
     if self.val_include_file_versions and not self.val_shallow_scan:
@@ -2156,22 +2317,18 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if not should_continue:
             return
 
-    if self.val_scan_encrypted_files:
-        warning_msg = (
-            "Enabling 'Scan for Encrypted Files (RMS/MIP)' will cause performance degradation "
-            "as it requires fetching content headers for every single file to detect encryption. "
-            "It is highly recommended to only enable this if you need to identify RMS/MIP protected files.\n\n"
-            "Would you still like to continue?"
-        )
+    encrypted_scan_consented = False
+    if self.val_scan_encrypted_files and not self.val_shallow_scan and not is_report_upload:
         should_continue = messagebox.askyesno(
-            title="Performance Warning",
-            message=warning_msg,
+            title=ENCRYPTED_FILES_CONSENT_TITLE,
+            message=ENCRYPTED_FILES_CONSENT_MSG,
             icon="warning",
             parent=self
         )
         if not should_continue:
             return
-      
+        encrypted_scan_consented = True
+
     disclaimer_text = (
         "The estimations provided by this tool are calculated projections"
         " intended for preliminary planning only. Actual migration timelines"
@@ -2189,13 +2346,18 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     if not should_proceed:
       return
 
-    config = self._get_scan_configuration()
-
     # Start a new run log before certificate steps so their messages land in it.
     run_logger.start_run("files")
+    if encrypted_scan_consented:
+      run_logger.log(
+          "Encrypted file scanning (RMS/MIP) enabled: user consented to "
+          "temporary in-memory inspection of up to 10 KB per file "
+          "(discarded immediately; never written to disk)."
+      )
     self._runtime_summary_logged = False
 
-    is_report_upload = self._try_get_metrics_from_csv_report(config) is not None
+    self.certificate_reminders = []
+    self.pending_legacy_certificates = []
     if getattr(self, "val_shallow_scan", False) and not is_report_upload:
       if not shallow_ui_helpers.ensure_certificates_and_prompt(self, config, ctk):
         return
@@ -2208,7 +2370,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.spinner_indices = {}
     for w in self.scan_container.winfo_children():
       w.destroy()
-      
+
     self.prog_widgets = {}
 
     self.create_progress_row(self.scan_container, "sites", "Site Discovery", mode="determinate")
@@ -2220,7 +2382,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       plan_text = "Generating Migration Plan"
     else:
       plan_text = "Generating Estimation Report"
-      
+
     self.create_progress_row(self.scan_container, "plan_generation", plan_text, mode="determinate")
 
     self.show_progress_view()
@@ -2230,9 +2392,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
 if __name__ == "__main__":
   """Application entry point."""
-  import urllib3
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+  dependency_guard.run_startup_check()
+  run_logger.capture_startup_logs()
+  from util.tls import configure_os_truststore
+
+  configure_os_truststore()
 
   # Configure High DPI scaling if necessary (Windows)
   try:
@@ -2241,6 +2405,6 @@ if __name__ == "__main__":
     windll.shcore.SetProcessDpiAwareness(1)
   except Exception:
     pass
-  
+
   app = FileMigrationEstimatorTool()
   app.mainloop()

@@ -16,6 +16,7 @@
 
 import asyncio
 import logging
+import math
 import os
 import random
 import threading
@@ -25,13 +26,33 @@ import typing
 
 import aiohttp
 import requests
+from util import redactor
+from util import security_validators
 from util.auth_manager import TokenManager
 from util.rate_limiter import HybridLimiter
-from util.state_registry import AuditLogger
 from util.state_registry import MetricsRegistry
 
 
 logger = logging.getLogger(__name__)
+
+MAX_RETRY_AFTER_SEC = 300.0
+
+
+def _parse_retry_after(
+    raw_value: Any,
+    default: float,
+    max_wait: float = MAX_RETRY_AFTER_SEC,
+) -> float:
+  """Parses a numeric Retry-After header, rejecting negative/NaN/inf and clamping."""
+  if raw_value is None:
+    return min(max(0.0, float(default)), max_wait)
+  try:
+    parsed = float(raw_value)
+  except (ValueError, TypeError):
+    return min(max(0.0, float(default)), max_wait)
+  if not math.isfinite(parsed) or parsed < 0:
+    return min(max(0.0, float(default)), max_wait)
+  return min(parsed, max_wait)
 
 
 class GraphBatchClient:
@@ -82,8 +103,11 @@ class GraphBatchClient:
       limiter.wait()
 
       payload = {"requests": pending_requests}
+      # Read the shared slot once so the header and any later renewal request
+      # refer to the same token.
+      sent_token = token_data["token"]
       headers = {
-          "Authorization": f"Bearer {token_data['token']}",
+          "Authorization": f"Bearer {sent_token}",
           "Content-Type": "application/json",
       }
 
@@ -91,7 +115,10 @@ class GraphBatchClient:
         start_time = time.monotonic()
         # Hardened network timeout guard.
         response = session.post(
-            batch_url, headers=headers, json=payload, timeout=timeout_val
+            batch_url,
+            headers=headers,
+            json=payload,
+            timeout=(security_validators.DEFAULT_HTTP_TIMEOUT[0], timeout_val),
         )
         latency = time.monotonic() - start_time
 
@@ -120,10 +147,11 @@ class GraphBatchClient:
             status = response_item.get("status")
             if status == 429:
               headers_429 = response_item.get("headers", {})
-              try:
-                wait_sec = int(float(headers_429.get("Retry-After", 0)))
-              except (ValueError, TypeError):
-                wait_sec = 2
+              raw_retry_after = headers_429.get("Retry-After")
+              if raw_retry_after is None:
+                wait_sec = 0.0
+              else:
+                wait_sec = _parse_retry_after(raw_retry_after, default=2.0)
               retry_after_delay = max(retry_after_delay, wait_sec)
               if request_id in current_batch_map:
                 next_retry_requests.append(current_batch_map[request_id])
@@ -147,7 +175,9 @@ class GraphBatchClient:
               self._log(
                   f"Batch individual items failed auth in {context}. Performing inline refresh."
               )
-              token_manager.refresh_token_data(token_data)
+              token_manager.refresh_token_data(
+                  token_data, presented_token=sent_token, stop_event=stop_event
+              )
 
             if retry_after_delay > 0 and use_msft_backoff:
               sleep_time = float(retry_after_delay) + random.uniform(0, 1.0)
@@ -169,16 +199,11 @@ class GraphBatchClient:
         elif response.status_code == 429:
           if stop_event and stop_event.is_set():
             break
-          try:
-            raw_retry_after_seconds = int(
-                float(response.headers.get("Retry-After", 5))
-            )
-          except (ValueError, TypeError):
-            raw_retry_after_seconds = 5 * current_try
-
-          wait = min(float(raw_retry_after_seconds), 300.0) + random.uniform(
-              0, 1.0
-          )
+          raw_header = response.headers.get("Retry-After")
+          default_wait = 5.0 if raw_header is None else float(5 * current_try)
+          wait = _parse_retry_after(
+              raw_header, default=default_wait
+          ) + random.uniform(0, 1.0)
           self._log(f"Outer Batch 429 Throttled. Pausing for {wait:.1f}s")
           if _sleep(wait):
             break
@@ -186,7 +211,9 @@ class GraphBatchClient:
           if stop_event and stop_event.is_set():
             break
           self._log("Outer Batch 401 Unauthorized. Attempting refresh...")
-          token_manager.refresh_token_data(token_data)
+          token_manager.refresh_token_data(
+              token_data, presented_token=sent_token, stop_event=stop_event
+          )
           if _sleep(default_backoff):
             break
         elif response.status_code in [500, 502, 503, 504]:
@@ -205,11 +232,16 @@ class GraphBatchClient:
           raise ConnectionError(
               f"Terminal outer batch failure code {response.status_code}"
           )
+      except security_validators.DisallowedHostError:
+        raise
       except Exception as error:
         # Catch specific connection errors without swallowing.
         last_exception = error
+        err_summary = redactor.truncate(
+            redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+        )
         self._log(
-            f"Network exception trapped during outer batch ({current_try}/{max_retries}): {error}"
+            f"Network exception trapped during outer batch ({current_try}/{max_retries}): {err_summary}"
         )
         if current_try < max_retries:
           if stop_event and stop_event.is_set():
@@ -242,70 +274,72 @@ class GraphBatchClient:
       token_data: dict[str, Any],
       metrics: MetricsRegistry,
       limiter: HybridLimiter,
-      audit_logger: AuditLogger | None = None,
       max_retries: int = 3,
       backoff: int = 2,
   ) -> requests.Response:
-    """Executes synchronous HTTP GET, mitigating rate exhaustion natively."""
+    """Executes synchronous HTTP GET, mitigating rate exhaustion natively.
+
+    The Authorization header is set from token_data on every attempt, so a
+    token renewed by a peer worker is used right away. The headers argument is
+    read only.
+    """
     retries = 0
     last_exception = None
     while retries < max_retries:
       limiter.wait()
       retries += 1
+      sent_token = token_data["token"]
+      request_headers = {**headers, "Authorization": f"Bearer {sent_token}"}
       try:
         start_call = time.monotonic()
-        response = session.get(url, headers=headers, timeout=30.0)
+        response = session.get(
+            url,
+            headers=request_headers,
+            timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+        )
         latency = time.monotonic() - start_call
         metrics.record_api_call(latency, response.status_code)
-
-        payload_count = None
-        if response.status_code == 200:
-          try:
-            data = response.json()
-            payload_count = len(
-                data.get("value", []) or data.get("responses", [])
-            )
-          except ValueError:
-            payload_count = 1
-
-        if audit_logger:
-          audit_logger.log_event({
-              "type": "api_call",
-              "url": url,
-              "status_code": response.status_code,
-              "latency_sec": round(latency, 3),
-              "retry_attempt": retries - 1,
-              "returned_elements": payload_count,
-          })
 
         if response.status_code == 200:
           return response
         elif response.status_code == 401:
           self._log("401 Unauthenticated captured in GET operation.")
           # Safe consumption: don't decrease retry count.
-          if token_manager.refresh_token_data(token_data):
-            headers["Authorization"] = f"Bearer {token_data['token']}"
+          if token_manager.refresh_token_data(
+              token_data, presented_token=sent_token
+          ):
             time.sleep(1.0)
         elif response.status_code == 429:
-          try:
-            retry_after = int(float(response.headers.get("Retry-After", 0)))
-          except (ValueError, TypeError):
-            retry_after = backoff * retries
-          retry_val = retry_after or (backoff * retries)
+          fallback_wait = min(float(backoff * retries), MAX_RETRY_AFTER_SEC)
+          parsed = _parse_retry_after(
+              response.headers.get("Retry-After"), default=fallback_wait
+          )
+          retry_val = parsed if parsed > 0 else fallback_wait
           self._log(f"429 Throttle active. Sleeping {retry_val:.1f}s")
           time.sleep(retry_val)
         elif response.status_code in [500, 502, 503, 504]:
           self._log(f"Server Error {response.status_code} captured on {url}. Retrying...")
           time.sleep(backoff * retries)
         elif response.status_code in [403, 404]:
-          self._log(f"WARNING: API call to {url} failed with status {response.status_code}: {response.text[:200]}")
+          self._log(
+              f"WARNING: API call to {url} failed with status"
+              f" {response.status_code}: {redactor.format_http_error(response)}"
+          )
           return response
         else:
-          self._log(f"WARNING: API call to {url} returned unexpected status {response.status_code}: {response.text[:200]}")
+          self._log(
+              f"WARNING: API call to {url} returned unexpected status"
+              f" {response.status_code}: {redactor.format_http_error(response)}"
+          )
           time.sleep(backoff * retries)
+      except security_validators.DisallowedHostError:
+        raise
       except Exception as error:
         last_exception = error
-        self._log(f"GET operation exception encountered on {url}: {error}")
+        err_summary = redactor.truncate(
+            redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+        )
+        self._log(f"GET operation exception encountered on {url}: {err_summary}")
         time.sleep(backoff * retries)
 
     if last_exception:
@@ -326,16 +360,30 @@ class GraphBatchClient:
       max_retries: int = 3,
       backoff: int = 2,
   ) -> tuple[dict[str, Any] | None, int]:
-    """Executes non-blocking async GET utilizing native ClientSession."""
+    """Executes non-blocking async GET utilizing native ClientSession.
+
+    The Authorization header is set from token_data on every attempt, so a
+    token renewed by a peer task is used right away. The headers argument is
+    read only.
+    """
     retries = 0
     last_exception = None
     while retries < max_retries:
       async with limiter:
         retries += 1
+        sent_token = token_data["token"]
+        request_headers = {**headers, "Authorization": f"Bearer {sent_token}"}
         try:
           start_call = time.monotonic()
+          connect_timeout, read_timeout = (
+              security_validators.DEFAULT_HTTP_TIMEOUT
+          )
+          async_timeout = aiohttp.ClientTimeout(
+              sock_connect=float(connect_timeout),
+              sock_read=float(read_timeout),
+          )
           async with session.get(
-              url, headers=headers, timeout=30.0
+              url, headers=request_headers, timeout=async_timeout
           ) as response:
             status = response.status
             latency = time.monotonic() - start_call
@@ -354,16 +402,16 @@ class GraphBatchClient:
           if status == 401:
             self._log("Async 401 detected. Initiating secure off-thread refresh.")
             refreshed = await asyncio.to_thread(
-                token_manager.refresh_token_data, token_data
+                token_manager.refresh_token_data,
+                token_data,
+                presented_token=sent_token,
             )
             if refreshed:
-              headers["Authorization"] = f"Bearer {token_data['token']}"
               await asyncio.sleep(1.0)
           elif status == 429:
-            try:
-              retry_after = int(float(response_headers.get("Retry-After", 5)))
-            except (ValueError, TypeError):
-              retry_after = 5
+            retry_after = _parse_retry_after(
+                response_headers.get("Retry-After"), default=5.0
+            )
             self._log(f"Async 429 detected. Suspending {retry_after:.1f}s")
             await asyncio.sleep(retry_after)
           elif status in [500, 502, 503, 504]:
@@ -375,9 +423,14 @@ class GraphBatchClient:
           else:
             self._log(f"WARNING: Async API call to {url} returned unexpected status {status}")
             await asyncio.sleep(backoff * retries)
+        except security_validators.DisallowedHostError:
+          raise
         except Exception as error:
           last_exception = error
-          self._log(f"Async exception trapped on {url}: {error}")
+          err_summary = redactor.truncate(
+              redactor.sanitize_secrets(f"{type(error).__name__}: {error}")
+          )
+          self._log(f"Async exception trapped on {url}: {err_summary}")
           await asyncio.sleep(backoff * retries)
 
     if last_exception:

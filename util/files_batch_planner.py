@@ -102,8 +102,6 @@ class _BatchSeries:
   costs one ETA evaluation.
   """
 
-  __slots__ = ("max_sites", "eta_fn", "batches", "open_totals", "open_eta", "closed_eta")
-
   def __init__(self, max_sites: int, eta_fn: Callable[[Totals], float]):
     self.max_sites = max_sites
     self.eta_fn = eta_fn

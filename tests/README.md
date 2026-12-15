@@ -9,6 +9,20 @@ not on `sys.path` in that mode.
 python3 -m unittest tests.<package>.<module>
 ```
 
+## Run everything
+
+This is what the pull request check runs. It finds every `*_test.py` under
+`tests/`, then runs the Exchange sanity suites, which use a different file
+name:
+
+```bash
+python3 -m unittest discover -s tests -p '*_test.py' -t .
+python3 -m unittest \
+  tests.eo_group_mailboxes.sanity_tests \
+  tests.eo_in_place_archives.sanity_tests \
+  tests.eo_shared_mail_boxes.sanity_tests
+```
+
 ## Test suites
 
 | Suite | Command | Needs a generated fixture? |
@@ -26,7 +40,8 @@ python3 -m unittest tests.<package>.<module>
 
 The load tests replay a large synthetic tenant. That tenant is **not checked
 in** (`.gitignore` excludes `tests/*/test_data/`), so it has to be generated
-once before the suite can run. Without it the suite fails fast with
+once before the suite can run. Without it the suite fails fast with:
+
 `FileNotFoundError: Test data not found at ... Please run data_state_creator.py first.`
 
 ```bash
