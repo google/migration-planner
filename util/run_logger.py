@@ -44,6 +44,7 @@ import threading
 import types
 from typing import Any
 
+from util import file_security
 from util import redactor
 
 LOGGER_NAME = "migration_planner.run"
@@ -134,6 +135,8 @@ class _RunFileHandler(logging.StreamHandler):
           os.fchmod(fd, 0o600)
         except OSError:
           pass
+      else:
+        file_security.restrict_file_permissions(path)
       stream = os.fdopen(fd, "w", encoding="utf-8")
     except Exception:
       os.close(fd)
@@ -285,14 +288,10 @@ def detach_component_loggers() -> None:
 def _open_file_handler(logs_dir: str, planner_type: str) -> _RunFileHandler:
   if os.path.islink(logs_dir):
     raise OSError(f"Refusing to create log files in symbolic link directory: {logs_dir}")
-  os.makedirs(logs_dir, mode=0o700, exist_ok=True)
-  if os.path.islink(logs_dir):
-    raise OSError(f"Refusing to create log files in symbolic link directory: {logs_dir}")
-  if os.name == "posix":
-    try:
-      os.chmod(logs_dir, 0o700)
-    except OSError:
-      pass
+  try:
+    file_security.ensure_private_dir(logs_dir)
+  except ValueError as err:
+    raise OSError(str(err)) from err
   ts = datetime.now().strftime(_FILE_TIMESTAMP_FORMAT)
   base = os.path.join(logs_dir, f"{planner_type}_{ts}")
   for attempt in range(_MAX_LOG_PATH_ATTEMPTS):
@@ -511,6 +510,8 @@ def export_to(dest_path: str, redact_pii: bool = True) -> None:
     raise FileNotFoundError("No active log file to export.")
   with _open_export_file(dest_path) as dest:
     export_to_stream(dest, redact_pii=redact_pii)
+  if os.name != "posix":
+    file_security.restrict_file_permissions(dest_path)
 
 
 def cleanup_local_data(

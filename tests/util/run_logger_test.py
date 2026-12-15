@@ -573,6 +573,39 @@ class RunLoggerTest(unittest.TestCase):
 
         run_logger.end_run()
 
+  def test_non_posix_start_run_and_export_apply_owner_only_acls(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      logs_dir = os.path.join(tmpdir, "logs")
+      export_path = os.path.join(tmpdir, "exported.log")
+
+      def _fake_ensure(path):
+        os.makedirs(path, exist_ok=True)
+        return path
+
+      with (
+          mock.patch.object(run_logger, "LOGS_DIR", logs_dir),
+          mock.patch.object(run_logger.os, "name", "nt"),
+          mock.patch.object(
+              run_logger.file_security,
+              "ensure_private_dir",
+              side_effect=_fake_ensure,
+          ) as mock_ensure_dir,
+          mock.patch.object(
+              run_logger.file_security, "restrict_file_permissions"
+          ) as mock_restrict_file,
+      ):
+        log_path = run_logger.start_run("files")
+        self.assertIsNotNone(log_path)
+        run_logger.log("windows acl test")
+        run_logger.export_to(export_path)
+        run_logger.end_run()
+
+      mock_ensure_dir.assert_called_once_with(logs_dir)
+      self.assertEqual(
+          mock_restrict_file.call_args_list,
+          [mock.call(log_path), mock.call(export_path)],
+      )
+
 
 if __name__ == "__main__":
   unittest.main()
