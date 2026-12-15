@@ -651,10 +651,10 @@ def find_legacy_certificate(
   except ValueError:
     return None
   base_dir = Path(project_root or get_project_root()) / LEGACY_DIR_NAME
-  if base_dir.is_symlink() or not base_dir.is_dir():
+  if file_security.is_link_or_junction(base_dir) or not base_dir.is_dir():
     return None
   name = f"{raw_tenant}_{raw_client}"
-  if (base_dir / name).is_symlink():
+  if file_security.is_link_or_junction(base_dir / name):
     return None
   try:
     directory = file_security.safe_child(base_dir, name)

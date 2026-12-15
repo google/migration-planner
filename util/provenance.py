@@ -42,6 +42,7 @@ import zipfile
 
 from util import _build_info
 from util import dependency_guard
+from util import file_security
 from util import local_storage
 from util import run_logger
 
@@ -114,7 +115,7 @@ def _is_within_directory(candidate: Path, directory: Path) -> bool:
 def _locate_git_dir(repo_root: Path) -> Path | None:
   """Locates the .git directory (or linked worktree gitdir) without subprocesses."""
   dot_git = repo_root / ".git"
-  if dot_git.is_symlink():
+  if file_security.is_link_or_junction(dot_git):
     return None
   if dot_git.is_dir():
     return dot_git.resolve()
@@ -306,9 +307,9 @@ def hash_output_directory(output_dir: str | Path) -> list[dict[str, Any]]:
   entries: list[dict[str, Any]] = []
   for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
     current = Path(dirpath)
-    # Prune symlinked subdirectories and keep traversal deterministic.
+    # Prune symlinked/junctioned subdirectories and keep traversal deterministic.
     dirnames[:] = sorted(
-        d for d in dirnames if not (current / d).is_symlink()
+        d for d in dirnames if not file_security.is_link_or_junction(current / d)
     )
     for filename in sorted(filenames):
       if current == root and filename == MANIFEST_FILENAME:
@@ -478,7 +479,7 @@ def export_support_bundle(
   metadata snapshot when exported mid-scan or after a failure.
   """
   raw_target = Path(dest_zip_path)
-  if raw_target.is_symlink():
+  if file_security.is_link_or_junction(raw_target):
     raise ValueError(f"Refusing to overwrite symlink: {dest_zip_path!r}")
   target_zip = raw_target.resolve()
   parent_dir = target_zip.parent

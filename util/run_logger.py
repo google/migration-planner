@@ -44,6 +44,7 @@ import threading
 import types
 from typing import Any
 
+from util import file_security
 from util import redactor
 
 LOGGER_NAME = "migration_planner.run"
@@ -283,11 +284,15 @@ def detach_component_loggers() -> None:
 
 
 def _open_file_handler(logs_dir: str, planner_type: str) -> _RunFileHandler:
-  if os.path.islink(logs_dir):
-    raise OSError(f"Refusing to create log files in symbolic link directory: {logs_dir}")
+  if file_security.is_link_or_junction(logs_dir):
+    raise OSError(
+        f"Refusing to create log files in symbolic link directory: {logs_dir}"
+    )
   os.makedirs(logs_dir, mode=0o700, exist_ok=True)
-  if os.path.islink(logs_dir):
-    raise OSError(f"Refusing to create log files in symbolic link directory: {logs_dir}")
+  if file_security.is_link_or_junction(logs_dir):
+    raise OSError(
+        f"Refusing to create log files in symbolic link directory: {logs_dir}"
+    )
   if os.name == "posix":
     try:
       os.chmod(logs_dir, 0o700)
@@ -418,7 +423,7 @@ def log_exception(message: str, exc_info: ExcInfo) -> None:
 
 def _open_export_file(dest_path: str):
   """Opens dest_path for writing while rejecting symlinks and enforcing 0600 on POSIX."""
-  if os.path.islink(dest_path):
+  if file_security.is_link_or_junction(dest_path):
     raise OSError(
         f"Refusing to write exported log to symbolic link: {dest_path}"
     )
@@ -542,24 +547,30 @@ def cleanup_local_data(
 
   removed_logs = 0
   for d in log_dirs:
-    if not os.path.isdir(d):
+    if not os.path.isdir(d) or file_security.is_link_or_junction(d):
       continue
     for entry in os.listdir(d):
       if not _PLANNER_LOG_FILENAME_RE.match(entry):
         continue
       entry_path = os.path.join(d, entry)
-      if os.path.isfile(entry_path):
+      if os.path.isfile(entry_path) and not file_security.is_link_or_junction(
+          entry_path
+      ):
         os.remove(entry_path)
         removed_logs += 1
 
   for extra_path in extra_files:
-    if os.path.isfile(extra_path):
+    if os.path.isfile(extra_path) and not file_security.is_link_or_junction(
+        extra_path
+    ):
       os.remove(extra_path)
       removed_logs += 1
 
   removed_caches = 0
   for cache_dir in cache_dirs:
-    if os.path.isdir(cache_dir):
+    if os.path.isdir(cache_dir) and not file_security.is_link_or_junction(
+        cache_dir
+    ):
       shutil.rmtree(cache_dir, ignore_errors=False)
       removed_caches += 1
 

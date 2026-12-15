@@ -538,6 +538,47 @@ class RunLoggerTest(unittest.TestCase):
       self.assertEqual(os.listdir(real_dir), [])
       self.assertIn("symbolic link", stderr_buf.getvalue())
 
+  def test_start_run_falls_back_to_stderr_when_logs_dir_is_junction(self):
+    stderr_buf = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmpdir:
+      junction_dir = os.path.join(tmpdir, "junction_logs")
+      os.makedirs(junction_dir)
+      with (
+          mock.patch.object(run_logger, "LOGS_DIR", junction_dir),
+          mock.patch.object(
+              run_logger.file_security.os.path,
+              "isjunction",
+              side_effect=lambda p: os.fspath(p) == junction_dir,
+              create=True,
+          ),
+          mock.patch("sys.stderr", stderr_buf),
+      ):
+        log_path = run_logger.start_run("files")
+        run_logger.end_run()
+
+      self.assertIsNone(log_path)
+      self.assertEqual(os.listdir(junction_dir), [])
+      self.assertIn("symbolic link", stderr_buf.getvalue())
+
+  def test_cleanup_local_data_skips_junction_logs_dir(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      junction_dir = os.path.join(tmpdir, "junction_logs")
+      os.makedirs(junction_dir)
+      log_file = os.path.join(junction_dir, "files_20261215_120000.log")
+      with open(log_file, "w", encoding="utf-8") as f:
+        f.write("keep me\n")
+      with mock.patch.object(
+          run_logger.file_security.os.path,
+          "isjunction",
+          side_effect=lambda p: os.fspath(p) == junction_dir,
+          create=True,
+      ):
+        counts = run_logger.cleanup_local_data(
+            logs_dir=junction_dir, include_legacy_logs=False
+        )
+      self.assertEqual(counts["log_files"], 0)
+      self.assertTrue(os.path.exists(log_file))
+
   def test_export_to_rejects_symlinks_and_enforces_0600_permissions(self):
     with tempfile.TemporaryDirectory() as tmpdir:
       with mock.patch.object(run_logger, "LOGS_DIR", tmpdir):

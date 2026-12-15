@@ -291,5 +291,63 @@ class WindowsAclTest(unittest.TestCase):
     )
 
 
+class DirectoryJunctionTest(unittest.TestCase):
+  """Tests Windows directory junction detection and rejection."""
+
+  def test_is_link_or_junction_detects_junction(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      junction = os.path.join(tmpdir, "junction")
+      os.makedirs(junction)
+      with mock.patch.object(
+          file_security.os.path,
+          "isjunction",
+          side_effect=lambda p: os.fspath(p) == junction,
+          create=True,
+      ):
+        self.assertTrue(file_security.is_link_or_junction(junction))
+        self.assertFalse(file_security.is_link_or_junction(tmpdir))
+
+  def test_ensure_private_dir_rejects_junction(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      junction = os.path.join(tmpdir, "junction")
+      os.makedirs(junction)
+      with mock.patch.object(
+          file_security.os.path,
+          "isjunction",
+          side_effect=lambda p: os.fspath(p) == junction,
+          create=True,
+      ):
+        with self.assertRaises(ValueError):
+          file_security.ensure_private_dir(junction)
+
+  def test_write_private_bytes_rejects_junction_parent(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      junction = os.path.join(tmpdir, "junction")
+      os.makedirs(junction)
+      target = os.path.join(junction, "out.bin")
+      with mock.patch.object(
+          file_security.os.path,
+          "isjunction",
+          side_effect=lambda p: os.fspath(p) == os.path.abspath(junction),
+          create=True,
+      ):
+        with self.assertRaises(ValueError):
+          file_security.write_private_bytes(target, b"data")
+      self.assertFalse(os.path.exists(target))
+
+  def test_remove_dir_if_empty_skips_junction(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      junction = os.path.join(tmpdir, "junction")
+      os.makedirs(junction)
+      with mock.patch.object(
+          file_security.os.path,
+          "isjunction",
+          side_effect=lambda p: os.fspath(p) == junction,
+          create=True,
+      ):
+        self.assertFalse(file_security.remove_dir_if_empty(junction, tmpdir))
+      self.assertTrue(os.path.isdir(junction))
+
+
 if __name__ == "__main__":
   unittest.main()

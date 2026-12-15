@@ -146,12 +146,18 @@ def _check_posix_owner(path: str) -> None:
     raise PermissionError(f"Directory is owned by another user: {path}")
 
 
+def is_link_or_junction(path: PathLike) -> bool:
+  """Returns True if path is a symbolic link or a Windows directory junction."""
+  isjunction = getattr(os.path, "isjunction", None)
+  return os.path.islink(path) or bool(isjunction and isjunction(path))
+
+
 def ensure_private_dir(path: str) -> str:
   """Creates a directory if needed and restricts permissions to the current user."""
-  if os.path.islink(path):
+  if is_link_or_junction(path):
     raise ValueError(f"Refusing to use symlinked directory: {path}")
   os.makedirs(path, mode=0o700, exist_ok=True)
-  if os.path.islink(path):
+  if is_link_or_junction(path):
     raise ValueError(f"Refusing to use symlinked directory: {path}")
   if os.name == "posix":
     _check_posix_owner(path)
@@ -166,7 +172,7 @@ def ensure_private_dir(path: str) -> str:
 
 def restrict_file_permissions(path: str) -> str:
   """Restricts an existing regular file's permissions to the current user."""
-  if os.path.islink(path):
+  if is_link_or_junction(path):
     raise ValueError(f"Refusing to modify permissions on symlink: {path}")
   if os.name == "posix":
     try:
@@ -195,7 +201,7 @@ def write_private_bytes(path: PathLike, data: bytes) -> str:
   """
   target = os.fspath(path)
   directory = os.path.dirname(os.path.abspath(target))
-  if os.path.islink(directory):
+  if is_link_or_junction(directory):
     raise ValueError(f"Refusing to write into symlinked directory: {directory}")
   tmp_path = os.path.join(
       directory, f".{os.path.basename(target)}.{secrets.token_hex(8)}.tmp"
@@ -247,7 +253,7 @@ def read_regular_file(path: PathLike, max_bytes: int) -> bytes:
     OSError: The file cannot be opened or read.
   """
   target = os.fspath(path)
-  if os.path.islink(target):
+  if is_link_or_junction(target):
     raise ValueError(f"Refusing to read symlink: {target}")
   flags = (
       os.O_RDONLY
@@ -355,7 +361,7 @@ def remove_dir_if_empty(path: PathLike, base_dir: PathLike) -> bool:
     True if the directory was removed.
   """
   candidate = Path(path)
-  if candidate.is_symlink() or not candidate.is_dir():
+  if is_link_or_junction(candidate) or not candidate.is_dir():
     return False
   resolved = ensure_within(base_dir, candidate)
   if resolved == Path(base_dir).resolve():

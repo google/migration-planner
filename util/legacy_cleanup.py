@@ -18,6 +18,8 @@ import logging
 import os
 from typing import List, Optional
 
+from util import file_security
+
 logger = logging.getLogger(__name__)
 
 LEGACY_CHAT_ARTIFACT_REL_PATHS = (
@@ -33,11 +35,11 @@ def _remove_file_if_regular(base_real: str, rel_path: str) -> Optional[str]:
   candidate = os.path.normpath(os.path.join(base_real, rel_path))
   if not os.path.lexists(candidate):
     return None
-  if os.path.islink(candidate):
+  if file_security.is_link_or_junction(candidate):
     logger.warning("Skipping symlinked legacy artifact: %s", candidate)
     return None
   parent_dir = os.path.dirname(candidate)
-  if os.path.islink(parent_dir):
+  if file_security.is_link_or_junction(parent_dir):
     logger.warning(
         "Skipping legacy artifact under symlinked directory: %s", candidate
     )
@@ -92,7 +94,9 @@ def cleanup_legacy_chat_artifacts(base_dir: Optional[str] = None) -> List[str]:
         removed.append(deleted)
 
     legacy_data_dir = os.path.join(root, "data")
-    if os.path.isdir(legacy_data_dir) and not os.path.islink(legacy_data_dir):
+    if os.path.isdir(legacy_data_dir) and not file_security.is_link_or_junction(
+        legacy_data_dir
+    ):
       try:
         if not os.listdir(legacy_data_dir):
           os.rmdir(legacy_data_dir)
