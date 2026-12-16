@@ -1,4 +1,222 @@
+import tkinter as tk
+from datetime import datetime
+import threading
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from util import provenance
+from util import run_logger
 from util.constants import *
+
+_CONFIRM_POLL_SECONDS = 0.1
+
+
+def make_overprivilege_confirmer(root, stop_event=None, ask=None):
+  """Returns a callback that asks whether to continue with extra app permissions.
+
+  The callback has the signature the token managers expect:
+  confirm(client_id, roles) -> bool. Build one per scan run and pass it to
+  every sign-in of that run.
+
+  Scans run on worker threads, so the dialog is scheduled on the Tk main thread
+  with root.after() and the worker waits for the answer. An application is
+  asked again only when a later sign-in reports permissions that were not in a
+  question already answered with Yes; a No is remembered for the whole run.
+
+  Args:
+    root: Tk widget that owns the dialog and provides after().
+    stop_event: Event that is set when the user stops the scan. While it is
+      set the callback answers False without waiting for the dialog.
+    ask: Dialog function with the signature of messagebox.askyesno. Tests
+      pass their own so that no display is needed.
+  """
+  ask_fn = ask if ask is not None else messagebox.askyesno
+  lock = threading.Lock()
+  approved_roles = {}
+  declined_clients = set()
+
+  def _stopped():
+    return stop_event is not None and stop_event.is_set()
+
+  def _show_dialog(client_id, roles):
+    role_lines = "\n".join(f"  \u2022 {role}" for role in sorted(roles))
+    return bool(
+        ask_fn(
+            title="Extra App Permissions",
+            message=(
+                f"App {str(client_id)[:5]}... has permissions that this scan"
+                f" does not need:\n\n{role_lines}\n\n"
+                "A dedicated App Registration for each workload, with only the"
+                " required permissions, is recommended.\n\n"
+                "Continue the scan with these permissions?"
+            ),
+            icon="warning",
+            default="no",
+            parent=root,
+        )
+    )
+
+  def _ask_on_ui_thread(client_id, roles):
+    if threading.current_thread() is threading.main_thread():
+      return _show_dialog(client_id, roles)
+    answered = threading.Event()
+    answers = []
+
+    def _run_dialog():
+      try:
+        answers.append(_show_dialog(client_id, roles))
+      except Exception as error:  # pylint: disable=broad-except
+        run_logger.log(f"Permission confirmation dialog failed: {error}")
+        answers.append(False)
+      finally:
+        answered.set()
+
+    try:
+      root.after(0, _run_dialog)
+    except Exception as error:  # pylint: disable=broad-except
+      # The window is gone, so nobody can answer.
+      run_logger.log(f"Permission confirmation could not be shown: {error}")
+      return False
+    while not answered.wait(_CONFIRM_POLL_SECONDS):
+      if _stopped():
+        return False
+    return bool(answers and answers[0])
+
+  def confirm(client_id, roles):
+    flagged = set(roles or ())
+    if not flagged:
+      return True
+    # The lock keeps one dialog open at a time and makes the answer visible
+    # to sign-ins waiting on other threads.
+    with lock:
+      if client_id in declined_clients:
+        return False
+      new_roles = flagged - approved_roles.get(client_id, set())
+      if not new_roles:
+        return True
+      if _stopped():
+        return False
+      if _ask_on_ui_thread(client_id, new_roles):
+        approved_roles.setdefault(client_id, set()).update(flagged)
+        return True
+      declined_clients.add(client_id)
+      return False
+
+  return confirm
+
+
+class ToolTip:
+  """Lightweight hover tooltip for Tkinter and CustomTkinter widgets."""
+
+  def __init__(self, widget, text: str, delay_ms: int = 350, wraplength: int = 340):
+    self.widget = widget
+    self.text = text
+    self.delay_ms = delay_ms
+    self.wraplength = wraplength
+    self._after_id = None
+    self._tip_window = None
+    self._bind_widget_tree(widget)
+
+  def _bind_widget_tree(self, root_widget) -> None:
+    """Binds hover/dismiss events on the widget and all descendants."""
+    stack = [root_widget]
+    visited = set()
+    while stack:
+      node = stack.pop()
+      node_id = id(node)
+      if node_id in visited:
+        continue
+      visited.add(node_id)
+
+      bind = getattr(node, "bind", None)
+      if callable(bind):
+        bind("<Enter>", self._on_enter, add="+")
+        bind("<Leave>", self._on_leave, add="+")
+        bind("<ButtonPress>", self._on_leave, add="+")
+        bind("<Destroy>", self._on_destroy, add="+")
+
+      get_children = getattr(node, "winfo_children", None)
+      if callable(get_children):
+        try:
+          stack.extend(get_children())
+        except Exception:
+          pass
+
+  def _on_enter(self, _event=None) -> None:
+    self._cancel_scheduled()
+    after = getattr(self.widget, "after", None)
+    if callable(after):
+      self._after_id = after(self.delay_ms, self._show)
+
+  def _on_leave(self, _event=None) -> None:
+    self._cancel_scheduled()
+    self._hide()
+
+  def _on_destroy(self, _event=None) -> None:
+    self._cancel_scheduled()
+    self._hide()
+
+  def _cancel_scheduled(self) -> None:
+    if self._after_id is not None:
+      after_cancel = getattr(self.widget, "after_cancel", None)
+      if callable(after_cancel):
+        try:
+          after_cancel(self._after_id)
+        except Exception:
+          pass
+      self._after_id = None
+
+  def _show(self) -> None:
+    self._after_id = None
+    if self._tip_window is not None:
+      return
+    try:
+      if not self.widget.winfo_exists():
+        return
+      x = self.widget.winfo_rootx() + 16
+      y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+    except Exception:
+      return
+
+    tip = tk.Toplevel(self.widget)
+    tip.wm_overrideredirect(True)
+    try:
+      tip.wm_attributes("-topmost", True)
+    except Exception:
+      pass
+    tip.wm_geometry(f"+{x}+{y}")
+
+    frame = tk.Frame(
+        tip,
+        background=COLOR_SURFACE,
+        highlightbackground=COLOR_OUTLINE,
+        highlightthickness=1,
+        bd=0,
+    )
+    frame.pack()
+    label = tk.Label(
+        frame,
+        text=self.text,
+        justify="left",
+        wraplength=self.wraplength,
+        background=COLOR_SURFACE,
+        foreground=COLOR_TEXT_MAIN,
+        font=FONT_BODY_SMALL,
+        padx=10,
+        pady=6,
+    )
+    label.pack()
+    self._tip_window = tip
+
+  def _hide(self) -> None:
+    tip = self._tip_window
+    self._tip_window = None
+    if tip is not None:
+      try:
+        tip.destroy()
+      except Exception:
+        pass
 
 def build_configuration_view(self, ctk):
   """Builds the Configuration View."""
@@ -398,3 +616,160 @@ def build_large_resource_limit_input(self, ctk, min_val=2, max_val=10, increment
       font=FONT_BODY_SMALL,
       text_color=COLOR_TEXT_SUB,
   ).pack(anchor="w", padx=20, pady=(0, 15))
+
+
+def render_unverified_input_banner(
+    parent, ctk_mod, watermark_text: str | None = None
+) -> None:
+  """Renders a watermark banner when results rely on pre-filled CSV counts."""
+  text = watermark_text or provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK
+  banner = ctk_mod.CTkFrame(
+      parent,
+      fg_color="#FEF7E0",
+      border_color=COLOR_P90_BATCH,
+      border_width=1,
+      corner_radius=8,
+  )
+  banner.pack(fill="x", padx=10, pady=(0, 10))
+  ctk_mod.CTkLabel(
+      banner,
+      text=f"⚠️ {text}",
+      font=FONT_BODY_BOLD,
+      text_color=COLOR_TEXT_MAIN,
+      justify="left",
+      wraplength=850,
+  ).pack(anchor="w", padx=12, pady=8)
+
+
+class LogControlsMixin:
+  """Shared footer support-bundle export, PII-redaction toggle, and cleanup controls."""
+
+  def _init_log_controls_state(self):
+    self.redact_pii_on_export = ctk.BooleanVar(value=True)
+
+  def _clear_log_footer_controls(self):
+    for attr in ("btn_export_logs", "chk_redact_pii", "btn_cleanup_data"):
+      widget = self.__dict__.get(attr)
+      if widget is not None:
+        widget.destroy()
+        setattr(self, attr, None)
+
+  def _mount_export_log_controls(self):
+    if "redact_pii_on_export" not in self.__dict__:
+      self._init_log_controls_state()
+
+    self.btn_export_logs = ctk.CTkButton(
+        self.footer,
+        text="Export Support Bundle",
+        command=self.export_support_bundle,
+        fg_color=COLOR_TONAL_BG,
+        text_color=COLOR_TONAL_TEXT,
+        hover_color=COLOR_TONAL_HOVER,
+        border_width=0,
+        font=FONT_BODY_BOLD,
+        width=185,
+        height=40,
+        corner_radius=20,
+    )
+    self.btn_export_logs.pack(side="right", pady=15)
+
+    self.chk_redact_pii = ctk.CTkCheckBox(
+        self.footer,
+        text="Redact PII on export",
+        variable=self.redact_pii_on_export,
+        corner_radius=4,
+        fg_color=COLOR_PRIMARY,
+        border_color=COLOR_TEXT_SUB,
+        font=FONT_BODY_SMALL,
+        text_color=COLOR_TEXT_SUB,
+    )
+    self.chk_redact_pii.pack(side="right", padx=(0, 12), pady=15)
+
+  def _mount_cleanup_button(self):
+    self.btn_cleanup_data = ctk.CTkButton(
+        self.footer,
+        text="Clean Up Local Logs",
+        command=self.cleanup_local_data,
+        fg_color="transparent",
+        border_width=1,
+        border_color=COLOR_OUTLINE,
+        text_color=COLOR_PRIMARY,
+        hover_color=COLOR_SECONDARY_HOVER,
+        font=FONT_BODY_MEDIUM,
+        width=180,
+        height=36,
+        corner_radius=18,
+    )
+    self.btn_cleanup_data.pack(side="left", padx=(25, 0), pady=15)
+
+  def cleanup_local_data(self):
+    """Deletes local run logs after confirmation."""
+    confirmed = messagebox.askyesno(
+        title="Clean Up Local Logs",
+        message=(
+            "Remove local run log files?\n"
+            "Exported CSV reports and SharePoint authentication certificates "
+            "will not be deleted."
+        ),
+        parent=self,
+    )
+    if not confirmed:
+      return
+    try:
+      counts = run_logger.cleanup_local_data()
+      messagebox.showinfo(
+          title="Cleanup Complete",
+          message=f"Removed {counts['log_files']} local log file(s).",
+          parent=self,
+      )
+    except Exception as e:
+      messagebox.showerror(
+          title="Cleanup Failed",
+          message=f"Could not clean up local data: {e}",
+          parent=self,
+      )
+
+  def export_support_bundle(self):
+    """Exports a support_bundle_<ts>.zip (sanitized logs + manifest.json) off the UI thread."""
+    try:
+      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+      f = filedialog.asksaveasfilename(
+          parent=self,
+          initialfile=f"support_bundle_{ts}.zip",
+          defaultextension=".zip",
+          filetypes=[("Support Bundle", "*.zip"), ("All Files", "*.*")],
+      )
+      if not f:
+        return
+
+      redact_var = self.__dict__.get("redact_pii_on_export")
+      redact_pii = True if redact_var is None else bool(redact_var.get())
+      manifest_path = self.__dict__.get("_last_manifest_path")
+      workload = self.__dict__.get("_provenance_workload", "unknown")
+      execution_mode = self.__dict__.get("_last_execution_mode", "unknown")
+      source = self.__dict__.get("_last_source", "unknown")
+      scan_mode = self.__dict__.get("_last_scan_mode", provenance.SCAN_MODE_LIVE)
+      watermark = self.__dict__.get("_last_watermark")
+
+      def _write_bundle_to_disk():
+        try:
+          provenance.export_support_bundle(
+              f,
+              manifest_path=manifest_path,
+              redact_pii=redact_pii,
+              workload=workload,
+              execution_mode=execution_mode,
+              source=source,
+              scan_mode=scan_mode,
+              watermark=watermark,
+          )
+        except Exception as e:
+          self.log_msg(f"Failed to export support bundle to {f}: {e}")
+
+      threading.Thread(target=_write_bundle_to_disk, daemon=True).start()
+    except Exception as e:
+      self.log_msg(f"Error initiating support bundle export: {e}")
+
+  def export_logs(self):
+    """Backward-compatible alias for export_support_bundle."""
+    return self.export_support_bundle()

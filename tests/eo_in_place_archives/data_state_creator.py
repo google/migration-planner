@@ -122,8 +122,11 @@ def generate_data(
         data["expected_result"][user_id] = ideal_count
         data["expected_result_with_failures"][user_id] = failure_count
 
-    filename = f"state_{seed}.json" if seed is not None else "state.json"
-    output_path = os.path.join(output_dir, filename)
+    base_dir = os.path.normpath(os.path.realpath(output_dir))
+    filename = f"state_{int(seed)}.json" if seed is not None else "state.json"
+    output_path = os.path.normpath(os.path.join(base_dir, filename))
+    if not output_path.startswith(base_dir + os.sep):
+        raise ValueError(f"Invalid output path: {output_path}")
     with open(output_path, "w") as f:
         json.dump(data, f, indent=2)
     print(f"Data generated successfully at {output_path}")

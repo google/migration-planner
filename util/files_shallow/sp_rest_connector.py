@@ -18,8 +18,10 @@ import random
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, urlparse, urlsplit
 
+from util import redactor
+from util import security_validators
 from util.files_shallow.cert_token_manager import CertTokenManager
 
 
@@ -48,11 +50,19 @@ class SpRestConnector:
     except (ValueError, TypeError):
       return 0
 
+  def _host_policy(self):
+    get_session = getattr(self.cert_token_manager, "get_session", None)
+    session = get_session() if callable(get_session) else None
+    return getattr(session, "cloud_host_policy", None)
+
   def _extract_domain(self, web_url: str) -> str:
-    parsed = urlparse(web_url)
-    if not parsed.netloc:
+    validated = security_validators.validate_sharepoint_url(
+        web_url, policy=self._host_policy()
+    )
+    hostname = urlsplit(validated).hostname
+    if not hostname:
       raise ValueError(f"Invalid SharePoint URL: {web_url}")
-    return parsed.netloc
+    return hostname.lower()
 
   def _split_library_endpoint(
       self, web_base_url: str, library_url: str
@@ -72,9 +82,16 @@ class SpRestConnector:
     Returns:
       Tuple of (base_url, escaped_library_rel_path, domain).
     """
-    base_url = web_base_url.rstrip("/")
+    policy = self._host_policy()
+    validated_web = security_validators.validate_sharepoint_url(
+        web_base_url, policy=policy
+    )
+    validated_library = security_validators.validate_sharepoint_url(
+        library_url, policy=policy
+    )
+    base_url = validated_web.rstrip("/")
     domain = self._extract_domain(base_url)
-    library_rel_path = unquote(urlparse(library_url.rstrip("/")).path)
+    library_rel_path = unquote(urlparse(validated_library.rstrip("/")).path)
     if not library_rel_path:
       raise ValueError(f"Invalid document library URL: {library_url}")
     return base_url, library_rel_path.replace("'", "''"), domain
@@ -88,7 +105,12 @@ class SpRestConnector:
       stop_event: Optional[threading.Event] = None,
   ) -> Dict[str, Any]:
     """Executes an authenticated SharePoint REST GET request with retry/backoff."""
-    token_data = self.cert_token_manager.get_valid_token_slot(domain, logger)
+    security_validators.validate_sharepoint_url(
+        endpoint, policy=self._host_policy()
+    )
+    token_data = self.cert_token_manager.get_valid_token_slot(
+        domain, logger, stop_event=stop_event
+    )
     session = self.cert_token_manager.get_session()
 
     try:
@@ -109,13 +131,23 @@ class SpRestConnector:
             if stop_event and stop_event.wait(timeout=sleep_sec):
               break
 
+        # Read the shared slot once so the header and any later renewal request
+        # refer to the same token.
+        sent_token = token_data["token"]
         headers = {
-            "Authorization": f"Bearer {token_data['token']}",
+            "Authorization": f"Bearer {sent_token}",
             "Accept": "application/json;odata=nometadata",
         }
 
         try:
-          resp = session.get(endpoint, headers=headers, timeout=30.0)
+          resp = session.get(
+              endpoint,
+              headers=headers,
+              timeout=security_validators.DEFAULT_HTTP_TIMEOUT,
+              allow_redirects=False,
+          )
+        except security_validators.DisallowedHostError:
+          raise
         except Exception as req_err:
           if current_try >= self.max_retries:
             raise
@@ -136,13 +168,15 @@ class SpRestConnector:
 
         elif resp.status_code == 403:
           raise PermissionError(
-              f"Access to site {base_url} failed with HTTP 403 Forbidden: {resp.text}"
+              f"Access to site {base_url} failed with HTTP 403 Forbidden: "
+              f"{redactor.format_http_error(resp)}"
           )
 
         elif resp.status_code == 429:
           if current_try >= self.max_retries:
             raise RuntimeError(
-                f"SharePoint REST 429 throttled on {base_url} after {self.max_retries} attempts: {resp.text}"
+                f"SharePoint REST 429 throttled on {base_url} after "
+                f"{self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           try:
             wait_sec = int(float(resp.headers.get("Retry-After", 5)))
@@ -168,10 +202,16 @@ class SpRestConnector:
               or "runtime error" in resp_text_lower
           ):
             raise PermissionError(
-                f"SharePoint REST 401 Unauthorized on {base_url} after {self.max_retries} attempts: {resp.text}"
+                f"SharePoint REST 401 Unauthorized on {base_url} after "
+                f"{self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           logger(f"SharePoint REST 401 on {base_url}. Refreshing cert token...")
-          self.cert_token_manager.refresh_token_data(token_data, logger)
+          self.cert_token_manager.refresh_token_data(
+              token_data,
+              logger,
+              presented_token=sent_token,
+              stop_event=stop_event,
+          )
           time.sleep(1.0)
           continue
 
@@ -179,7 +219,7 @@ class SpRestConnector:
           if current_try >= self.max_retries:
             raise RuntimeError(
                 f"SharePoint REST server error HTTP {resp.status_code} on {base_url} "
-                f"after {self.max_retries} attempts: {resp.text}"
+                f"after {self.max_retries} attempts: {redactor.format_http_error(resp)}"
             )
           wait_sec = min(float(self.backoff ** (current_try - 1)), 8.0)
           logger(
@@ -193,7 +233,7 @@ class SpRestConnector:
         else:
           raise RuntimeError(
               f"SharePoint REST request failed for {base_url} with HTTP "
-              f"{resp.status_code}: {resp.text}"
+              f"{resp.status_code}: {redactor.format_http_error(resp)}"
           )
     finally:
       self.cert_token_manager.return_token_slot(domain, token_data)

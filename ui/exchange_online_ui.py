@@ -18,16 +18,22 @@ import urllib.parse
 import webbrowser
 
 from util.connectors import TokenManager, UrlInvoker
+from util import local_storage
 from util.monitoring import ResourceMonitor
 from util.utils import ScanConfig
 from util.constants import *
 from estimators.factory import EstimatorFactory
 import ui.utils as ui_utils
 from util.eo_utils import fetch_user_batch_data, fetch_calendar_events, calculate_batch_duration
+from util import eo_utils
 from util.enums import FailureType
+from util import csv_utils
+from util.scope_validator import PermissionsNotConfirmedError, ScopeRequirement, TEARDOWN_REMINDER
+from util import dependency_guard
+from util import provenance
 from util import run_logger
 
-class MigrationEstimatorTool(ctk.CTk):
+class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
   """Main Application Class for Migration Planner."""
 
   def __init__(self):
@@ -81,6 +87,7 @@ class MigrationEstimatorTool(ctk.CTk):
     self.eta_max_batches = ctk.IntVar(value=50)
     self.parallel_batches = ctk.IntVar(value=10)
     self.scan_result_csv_path = ctk.StringVar()
+    self._init_log_controls_state()
     self.id_to_display_name = {}
 
   def create_widgets(self):
@@ -192,9 +199,11 @@ class MigrationEstimatorTool(ctk.CTk):
 
   def go_back_to_selector(self):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    selector_path = os.path.join(current_dir, "../migration_planner.py")
+    repo_root = os.path.dirname(current_dir)
+    selector_path = os.path.join(repo_root, "migration_planner.py")
     subprocess.Popen(
         [sys.executable, selector_path],
+        cwd=repo_root,
         start_new_session=True,
         close_fds=True,
         stdin=subprocess.DEVNULL,
@@ -337,10 +346,10 @@ class MigrationEstimatorTool(ctk.CTk):
     self.build_config_view()
     self.view_config.pack(fill="both", expand=True)
 
-    if hasattr(self, "btn_export_logs"):
-      self.btn_export_logs.destroy()
+    self._clear_log_footer_controls()
 
     self.btn_action_secondary.pack_forget()
+    self._mount_cleanup_button()
     self.btn_action_primary.configure(
         text="Get migration estimates",
         command=self.start_scan,
@@ -356,6 +365,7 @@ class MigrationEstimatorTool(ctk.CTk):
     self.view_results.pack_forget()
     self.view_progress.pack(fill="both", expand=True)
 
+    self._clear_log_footer_controls()
     self.btn_action_secondary.pack_forget()
     self.btn_action_primary.configure(
         text="Stop scan",
@@ -365,6 +375,7 @@ class MigrationEstimatorTool(ctk.CTk):
         width=180,
     )
     self.btn_action_primary.pack(side="right", padx=25, pady=15)
+    self._mount_export_log_controls()
 
   def show_results_content(self, data):
     try:
@@ -388,6 +399,9 @@ class MigrationEstimatorTool(ctk.CTk):
           font=FONT_BODY_MEDIUM,
           text_color=COLOR_TEXT_SUB,
       ).pack(anchor="w", padx=10, pady=(0, 10))
+
+      if data.get("scan_mode") == provenance.SCAN_MODE_PREFILLED_CSV_BYPASS:
+        ui_utils.render_unverified_input_banner(self.view_results, ctk)
 
       # Cards
       card_frame = ctk.CTkFrame(self.view_results, fg_color="transparent")
@@ -517,8 +531,7 @@ class MigrationEstimatorTool(ctk.CTk):
       # Footer Config
       self.btn_action_primary.pack_forget()
       self.btn_action_secondary.pack_forget()
-      if hasattr(self, "btn_export_logs"):
-        self.btn_export_logs.destroy()
+      self._clear_log_footer_controls()
 
       self.btn_action_primary.configure(
           text="Export full report",
@@ -530,20 +543,7 @@ class MigrationEstimatorTool(ctk.CTk):
       )
       self.btn_action_primary.pack(side="right", padx=25, pady=15)
 
-      self.btn_export_logs = ctk.CTkButton(
-          self.footer,
-          text="Export logs",
-          command=self.export_logs,
-          fg_color=COLOR_TONAL_BG,
-          text_color=COLOR_TONAL_TEXT,
-          hover_color=COLOR_TONAL_HOVER,
-          border_width=0,
-          font=FONT_BODY_BOLD,
-          width=120,
-          height=40,
-          corner_radius=20,
-      )
-      self.btn_export_logs.pack(side="right", pady=15)
+      self._mount_export_log_controls()
 
       self.btn_action_secondary.configure(
           text="Start new search", command=self.show_config_view, width=140
@@ -553,7 +553,7 @@ class MigrationEstimatorTool(ctk.CTk):
       self.selected_page_size = "50"
       self.render_paginated_view(0)
     except Exception as e:
-      print(f"ERROR in show_results_content: {e}")
+      run_logger.log_exception("Error in show_results_content", (type(e), e, e.__traceback__))
       for w in self.view_results.winfo_children():
         w.destroy()
       ctk.CTkLabel(
@@ -895,7 +895,7 @@ class MigrationEstimatorTool(ctk.CTk):
       except:
         pass
     except Exception as e:
-      print(f"ERROR in render_paginated_view: {e}")
+      run_logger.log_exception("Error in render_paginated_view", (type(e), e, e.__traceback__))
       ctk.CTkLabel(
           self.paginated_frame,
           text=f"Error rendering batch details: {e}",
@@ -1178,35 +1178,11 @@ class MigrationEstimatorTool(ctk.CTk):
         initialfile=f"migration_report_{ts}.csv", defaultextension=".csv"
     )
     if f and "df" in data:
-      data["df"].to_csv(f, index=False)
+      csv_utils.safe_to_csv(data["df"], f, index=False)
 
   def export_current_report(self):
     if hasattr(self, "last_scan_data"):
       self.export_report(self.last_scan_data)
-
-  def export_logs(self):
-    """Exports logs accumulated so far asynchronously and non-disruptively."""
-    try:
-      ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-      f = filedialog.asksaveasfilename(
-          parent=self,
-          initialfile=f"logs_{ts}.log",
-          defaultextension=".log",
-          filetypes=[("Log Files", "*.log"), ("All Files", "*.*")],
-      )
-      if not f:
-        return
-
-      # Logs are flushed to the live run file per line; copy it off the UI thread.
-      def _write_logs_to_disk():
-        try:
-          run_logger.export_to(f)
-        except Exception as e:
-          self.log_msg(f"Failed to export logs to {f}: {e}")
-
-      threading.Thread(target=_write_logs_to_disk, daemon=True).start()
-    except Exception as e:
-      self.log_msg(f"Error initiating log export: {e}")
 
   # ==========================
   # LOGIC & EXECUTION
@@ -1479,19 +1455,41 @@ class MigrationEstimatorTool(ctk.CTk):
     monitor = None
     try:
       self.log_msg("--- Starting Batch Scan ---")
+      self.log_msg(
+          dependency_guard.format_run_log_line(
+              dependency_guard.check_dependencies(use_cache=True)
+          )
+      )
       monitor = ResourceMonitor()
       monitor.start()
       start_time = time.time()
 
       # 1. Preparation
       config = self._get_scan_configuration()
+      self._last_manifest_path = None
+      self._provenance_workload = "exchange_online"
+      self._last_execution_mode = "live_scan"
+      self._last_source = config.user_source
+      self._last_scan_mode = provenance.SCAN_MODE_LIVE
 
       # 2. Authentication
+      # One confirmer per scan run, shared by every sign-in of the run.
+      self._confirm_overprivileged = ui_utils.make_overprivilege_confirmer(
+          self, self.__dict__.get("stop_scan_event")
+      )
       manager = self._authenticate_if_needed(config)
       one_token_per_app_manager = None
       if config.scan_in_place_archives or (config.scan_email and config.recursive_email_scan):
         one_token_per_app_manager = self._authenticate_if_needed(config, use_single_app=True)
-      self.factory = EstimatorFactory(config, manager, one_token_per_app_manager, self.log_msg, self.stop_scan_event, None)
+      self.factory = EstimatorFactory(
+          config,
+          manager,
+          one_token_per_app_manager,
+          self.log_msg,
+          self.stop_scan_event,
+          None,
+          confirm_overprivileged=self._confirm_overprivileged,
+      )
       
       # 3. User Discovery
       all_users, existing_data, groups, shared_mailboxes = self._resolve_target_users(config, manager, one_token_per_app_manager)
@@ -1514,9 +1512,14 @@ class MigrationEstimatorTool(ctk.CTk):
       # 6. Analysis & Reporting
       self._generate_final_report(config, user_csv_rows, shared_csv_rows, group_mail_rows, stats, monitor, start_time)
 
+    except PermissionsNotConfirmedError as e:
+      # The user answered No to the extra-permissions question: end the scan
+      # with that message, without a traceback or a report.
+      self.log_msg(str(e))
+      self.ui_update("error", message=str(e))
     except Exception as e:
       self.log_msg(f"Process failed: {e}")
-      print(f"Process failed: {e}")
+      run_logger.log_exception("Process failed", (type(e), e, e.__traceback__))
       self.ui_update("error", message=str(e))
     finally:
       if monitor is not None:
@@ -1574,6 +1577,8 @@ class MigrationEstimatorTool(ctk.CTk):
     users_to_resolve = []
     groups_to_resolve = []
     all_users = []
+    # (token manager, sign-in results) for each sign-in of this run.
+    sign_in_results = []
 
     # Flags to determine if we need to scan
     have_email = False
@@ -1674,30 +1679,81 @@ class MigrationEstimatorTool(ctk.CTk):
         raise Exception("Missing Credentials for Hierarchical Scan.")
 
       # Determine scopes based on what is missing
-      required_scopes = ["User.Read.All"]
-      if (config.scan_email and not have_email) or (config.scan_encrypted_email and not have_encrypted_email):
-        required_scopes.append("Mail.Read")
+      required_scopes: list[Any] = ["User.Read.All"]
+      allowed_scopes: set[str] = {"User.Read.All"}
+
+      needs_encrypted_email = (
+          config.scan_encrypted_email and not have_encrypted_email
+      )
+      needs_standard_email = (config.scan_email and not have_email) or (
+          config.scan_shared_mail_boxes and not have_shared_mails
+      )
+      if needs_encrypted_email:
+        required_scopes.append(
+            ScopeRequirement(
+                "Mail.Read",
+                alternatives=("Mail.ReadWrite",),
+                rbac_fallback_allowed=True,
+            )
+        )
+        allowed_scopes.update({"Mail.Read", "Mail.ReadBasic.All"})
+      elif needs_standard_email:
+        required_scopes.append(
+            ScopeRequirement(
+                "Mail.ReadBasic.All",
+                alternatives=("Mail.Read", "Mail.ReadWrite"),
+                rbac_fallback_allowed=True,
+            )
+        )
+        allowed_scopes.update({"Mail.ReadBasic.All", "Mail.Read"})
+
       if config.scan_contact and not have_contact:
         required_scopes.append("Contacts.Read")
+        allowed_scopes.add("Contacts.Read")
       if config.scan_calendar and not have_calendar:
         required_scopes.append("Calendars.Read")
+        allowed_scopes.add("Calendars.Read")
       if config.scan_shared_mail_boxes and not have_shared_mails:
         required_scopes.append("MailboxSettings.Read")
-        if not ((config.scan_email and not have_email) or (config.scan_encrypted_email and not have_encrypted_email)):          # If Email Scan is disabled then add Mail.Read as otherwise Mail.Read is already added
-          required_scopes.append("Mail.Read")
+        allowed_scopes.add("MailboxSettings.Read")
       if config.scan_in_place_archives and not have_in_place_archives:
         required_scopes.append("MailboxFolder.Read.All")
+        allowed_scopes.add("MailboxFolder.Read.All")
       if config.scan_group_mail_boxes and not have_group_mailboxes:
         required_scopes.append("Group.Read.All")
+        allowed_scopes.add("Group.Read.All")
 
-      manager.authenticate_all(self.log_msg, required_scopes=required_scopes)
+      confirm_overprivileged = self.__dict__.get("_confirm_overprivileged")
+      sign_in_results.append((
+          manager,
+          manager.authenticate_all(
+              self.log_msg,
+              required_scopes=required_scopes,
+              allowed_scopes=allowed_scopes,
+              confirm_overprivileged=confirm_overprivileged,
+          ),
+      ))
       if one_token_per_app_manager:
-        aux_scopes = ["User.Read.All"]
+        aux_scopes: list[Any] = ["User.Read.All"]
         if config.scan_in_place_archives and not have_in_place_archives:
           aux_scopes.append("MailboxFolder.Read.All")
         if config.scan_email and config.recursive_email_scan and not have_email:
-          aux_scopes.append("Mail.Read")
-        one_token_per_app_manager.authenticate_all(self.log_msg, required_scopes=aux_scopes)
+          aux_scopes.append(
+              ScopeRequirement(
+                  "Mail.ReadBasic.All",
+                  alternatives=("Mail.Read", "Mail.ReadWrite"),
+                  rbac_fallback_allowed=True,
+              )
+          )
+        sign_in_results.append((
+            one_token_per_app_manager,
+            one_token_per_app_manager.authenticate_all(
+                self.log_msg,
+                required_scopes=aux_scopes,
+                allowed_scopes=allowed_scopes,
+                confirm_overprivileged=confirm_overprivileged,
+            ),
+        ))
     else:
       self.log_msg(
           "Skipping Authentication (All required data present in CSV)."
@@ -1707,6 +1763,28 @@ class MigrationEstimatorTool(ctk.CTk):
 
     # 4. Resolve Users
     if config.user_source == "csv":
+      self._last_execution_mode = (
+          "csv_delta_scan" if scanning_required else "csv_recalculate"
+      )
+      used_prefilled_counts = (
+          (config.scan_email and have_email)
+          or (config.scan_encrypted_email and have_encrypted_email)
+          or (config.scan_contact and have_contact)
+          or (config.scan_calendar and have_calendar)
+          or (config.scan_in_place_archives and have_in_place_archives)
+          or (config.scan_shared_mail_boxes and have_shared_mails)
+          or (config.scan_group_mail_boxes and have_group_mailboxes)
+      )
+      self._last_scan_mode = (
+          provenance.SCAN_MODE_PREFILLED_CSV_BYPASS
+          if used_prefilled_counts
+          else provenance.SCAN_MODE_LIVE
+      )
+      if used_prefilled_counts:
+        self.log_msg(
+            f"Scan provenance: {self._last_scan_mode} "
+            f"({provenance.UNVERIFIED_MANUAL_INPUT_WATERMARK})"
+        )
       if scanning_required:
         self.log_msg("Delta Scan required. Resolving User IDs...")
         all_users = self._resolve_from_csv(manager, users_to_resolve)
@@ -1742,6 +1820,11 @@ class MigrationEstimatorTool(ctk.CTk):
       else:
         groups = estimator.get_group_id_to_mail_mapping()
           
+    # Mailbox access granted through Exchange RBAC for Applications is not
+    # visible in the token, so it is checked once here, before the per-user
+    # scan starts.
+    self._check_mailbox_access(sign_in_results, all_users + shared_mailboxes)
+
     # Apply Load Multiplier
     mult = max(1, config.load_multiplier)
     if mult > 1:
@@ -1756,6 +1839,53 @@ class MigrationEstimatorTool(ctk.CTk):
       group_count=len(groups)
     )
     return all_users, existing_data, groups, shared_mailboxes
+
+  def _check_mailbox_access(self, sign_in_results, users) -> None:
+    """Checks mailbox access for apps whose token carries no mail permission.
+
+    Such an app can only read mailboxes through Exchange Online RBAC for
+    Applications. One small request per app shows whether that is set up, so a
+    missing assignment ends the scan here and not on every mailbox.
+
+    Args:
+      sign_in_results: (token manager, list of ScopeValidationResult) pairs
+        returned by this run's sign-ins.
+      users: Resolved users (and shared mailboxes) of this run.
+
+    Raises:
+      PermissionError: No checked mailbox can be read by an app.
+    """
+    user_ids = [user.get("id") for user in users if user.get("id")]
+    if not user_ids:
+      return
+    checked_clients = set()
+    for manager, results in sign_in_results:
+      if manager is None or not any(r.rbac_fallback_roles for r in results):
+        continue
+      tokens = list(getattr(manager, "tokens", []))
+      if len(tokens) == len(results):
+        # Results are in sign-in order, one per app.
+        tokens = [t for t, r in zip(tokens, results) if r.rbac_fallback_roles]
+      for token_data in tokens:
+        client_id = token_data.get("client_id")
+        if client_id in checked_clients:
+          continue
+        checked_clients.add(client_id)
+        outcome = eo_utils.probe_mailbox_access(
+            manager.get_session(), token_data["token"], user_ids
+        )
+        app_label = f"App {str(client_id)[:5]}..."
+        if outcome == eo_utils.MAILBOX_ACCESS_FORBIDDEN:
+          raise PermissionError(
+              f"{app_label}: {eo_utils.MAILBOX_ACCESS_FORBIDDEN_MESSAGE}"
+          )
+        if outcome == eo_utils.MAILBOX_ACCESS_OK:
+          self.log_msg(f"{app_label}: Exchange mailbox access confirmed.")
+        else:
+          self.log_msg(
+              f"[WARNING] {app_label}: Exchange mailbox access could not be"
+              " confirmed before the scan; it will be verified on API calls."
+          )
 
   def _prepare_batch_list(
       self,
@@ -2537,15 +2667,16 @@ class MigrationEstimatorTool(ctk.CTk):
     df_output = df_output[final_columns]
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join("outputs", ts)
-    os.makedirs(output_dir, exist_ok=True)
+    output_dir = local_storage.get_outputs_dir(ts)
 
     report_path = os.path.join(output_dir, f"user_report_{ts}.csv")
 
-    df_output.to_csv(report_path, index=False)
+    csv_utils.safe_to_csv(df_output, report_path, index=False)
+    local_storage.restrict_file_permissions(report_path)
 
-    batches_dir = os.path.join(output_dir, "suggested batches")
-    os.makedirs(batches_dir, exist_ok=True)
+    batches_dir = local_storage.ensure_private_dir(
+        os.path.join(output_dir, "suggested batches")
+    )
 
     unique_batches = df_output["Suggested Batch"].unique()
     for batch in unique_batches:
@@ -2557,9 +2688,37 @@ class MigrationEstimatorTool(ctk.CTk):
       )
       safe_name = batch.replace(" ", "")
       batch_path = os.path.join(batches_dir, f"{safe_name}.csv")
-      batch_export.to_csv(batch_path, index=False)
+      csv_utils.safe_to_csv(batch_export, batch_path, index=False)
+      local_storage.restrict_file_permissions(batch_path)
+
+    exec_mode = (
+        self.__dict__.get("_last_execution_mode", "live_scan")
+        if config.user_source == "csv"
+        else "live_scan"
+    )
+    scan_mode = (
+        self.__dict__.get("_last_scan_mode", provenance.SCAN_MODE_LIVE)
+        if config.user_source == "csv"
+        else provenance.SCAN_MODE_LIVE
+    )
+    try:
+      self._last_manifest_path = provenance.write_provenance_manifest(
+          output_dir,
+          workload="exchange_online",
+          execution_mode=exec_mode,
+          source=config.user_source,
+          scan_mode=scan_mode,
+      )
+      self.log_msg(
+          "Provenance manifest written to:"
+          f" {os.path.join(output_dir, provenance.MANIFEST_FILENAME)}"
+      )
+    except Exception as manifest_err:  # pylint: disable=broad-except
+      # Provenance is a support signal only; never fail a completed scan over it.
+      self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
 
     result_data = {
+        "scan_mode": scan_mode,
         "total_users": len(df),
         "total_emails": stats["emails"],
         "total_encrypted_emails": stats.get("encrypted_emails", 0),
@@ -2585,6 +2744,7 @@ class MigrationEstimatorTool(ctk.CTk):
         "df": df_output,
         "buckets": buckets,
     }
+    self.log_msg(TEARDOWN_REMINDER)
     self.ui_update("phase_status", source="plan_generation", status="complete")
     time.sleep(2)
     self.ui_update("complete", data=result_data)
@@ -3077,7 +3237,7 @@ class MigrationEstimatorTool(ctk.CTk):
           token = token_data["token"]
           headers = {"Authorization": f"Bearer {token}"}
 
-        r = session.get(url, headers=headers, timeout=60)
+        r = session.get(url, headers=headers, timeout=(10, 60))
         if r.status_code != 200:
           self.log_msg(
               f"[ERROR] Fetching tenant users failed with HTTP {r.status_code}:"
@@ -3095,112 +3255,23 @@ class MigrationEstimatorTool(ctk.CTk):
     return users
 
   def _resolve_from_csv(self, manager, emails, url = None, entity_label = "user"):
-    if not emails:
-      return []
-    resolved = []
-    custom_url_provided = url is not None
-    if not custom_url_provided:
-      url = ("{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
-              " '{cln}'&$select=id,userPrincipalName"
-            )
-
-    def resolve_one(email):
-      # Returns (match, errors). errors is None if the entry was not
-      # attempted because the scan was stopped.
-      if self.stop_scan_event.is_set():
-        return None, None
-      errors = []
-      token_data = manager.get_valid_token_slot(self.log_msg)
-      t = token_data["token"]
-      s = manager.get_session()
-      h = {"Authorization": f"Bearer {t}", "ConsistencyLevel": "eventual"}
-      try:
-        # Escape single quotes for OData, then URL-encode the value so
-        # characters like '#' (e.g. guest '#EXT#' UPNs) and '+' are sent
-        # to Graph intact instead of being treated as URL syntax.
-        cln = urllib.parse.quote(email.replace("'", "''"), safe="")
-        if custom_url_provided:
-          target_urls = [url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)]
-        else:
-          target_urls = [
-              f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
-              f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName"
-          ]
-        for u in target_urls:
-          lookup_error = None
-          for attempt in range(3):
-            if self.stop_scan_event.is_set():
-              return None, None
-            try:
-              r = s.get(u, headers=h, timeout=60)
-              if r.status_code in (429, 503):
-                lookup_error = f"HTTP {r.status_code} after 3 attempts"
-                time.sleep(1 << attempt)
-                continue
-              if r.status_code == 200 and r.json().get("value"):
-                return r.json()["value"][0], errors
-              if r.status_code == 200:
-                lookup_error = None
-              else:
-                lookup_error = f"HTTP {r.status_code}: {r.text}"
-              break
-            except Exception as error:
-              lookup_error = f"{type(error).__name__}: {error}"
-              if attempt < 2:
-                time.sleep(1 << attempt)
-          if lookup_error:
-            errors.append(f"{u} -> {lookup_error}")
-      except Exception as error:
-        errors.append(f"{type(error).__name__}: {error}")
-      finally:
-        manager.return_token_slot(token_data)
-      return None, errors
-
-    processed_count = 0
-    not_attempted_count = 0
-    with ThreadPoolExecutor(max_workers=min(50, len(emails))) as exc:
-      futures = {exc.submit(resolve_one, e): e for e in emails}
-      for f in as_completed(futures):
-        if self.stop_scan_event.is_set():
-          break
-        email = futures[f]
-        processed_count += 1
-        try:
-          res, errors = f.result()
-        except Exception as error:
-          res, errors = None, [f"{type(error).__name__}: {error}"]
-        if res:
-          resolved.append(res)
-          self.ui_update(
-              "user_discovery", count=len(resolved), status="Resolving CSV..."
-          )
-        elif errors is None:
-          not_attempted_count += 1
-        elif errors:
-          self.log_msg(
-              f"[ERROR] Could not resolve {entity_label} '{email}'. Skipped."
-              f" Errors: {' | '.join(errors)}"
-          )
-        else:
-          self.log_msg(
-              f"[WARNING] {entity_label.capitalize()} '{email}' was not found"
-              " in the tenant. Skipped."
-          )
-
-    not_attempted_count += len(emails) - processed_count
-    if not_attempted_count:
-      self.log_msg(
-          f"[WARNING] Scan stopped: {not_attempted_count} {entity_label}(s)"
-          " from the CSV were not resolved."
-      )
-    return resolved
+    return csv_utils.resolve_users_from_csv(
+        manager,
+        emails,
+        stop_event=self.stop_scan_event,
+        log_func=self.log_msg,
+        ui_update=self.ui_update,
+        url=url,
+        entity_label=entity_label,
+    )
 
 if __name__ == "__main__":
   """Application entry point."""
-  import urllib3
-  # Suppress SSL warnings for cleaner console output
-  urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+  dependency_guard.run_startup_check()
+  run_logger.capture_startup_logs()
+  from util.tls import configure_os_truststore
+
+  configure_os_truststore()
 
   # Configure High DPI scaling if necessary (Windows)
   try:
