@@ -52,6 +52,7 @@
   - [1. Register the App](#1-register-the-app)
   - [2. Grant Permissions](#2-grant-permissions-dedicated-app-registration-per-workload--mode)
   - [3. Get Credentials](#3-get-credentials--configure-certificate-for-files-shallow-scan)
+  - [4. Post-Scan Teardown Checklist](#4-post-scan-teardown-checklist)
 - [Running the Tool & Process Decoupling](#running-the-tool--process-decoupling)
 - [Tool Configuration & Scanning](#tool-configuration--scanning)
   - [Recommended Concurrency Settings](#recommended-concurrency-settings)
@@ -63,6 +64,7 @@
   - [Workflow B: Microsoft Files (OneDrive + SharePoint) Planner](#workflow-b-results-microsoft-onedrive--sharepoint)
   - [Workflow C: Microsoft Teams & Chat Planner](#workflow-c-results-microsoft-teams--chat-planner)
 - [Outputs & Artifacts](#outputs--artifacts)
+  - [Local Data Handling and Retention](#local-data-handling-and-retention)
   - [Workflow A: Exchange Online Planner](#workflow-a-outputs-exchange-online-planner)
   - [Workflow B: Microsoft Files (OneDrive + SharePoint) Planner](#workflow-b-outputs-microsoft-onedrive--sharepoint)
   - [Workflow C: Microsoft Teams & Chat Planner](#workflow-c-outputs-microsoft-teams--chat-planner)
@@ -252,8 +254,8 @@ In your new app, go to **API permissions > Add a permission > Microsoft Graph > 
     *   For scans limited to an uploaded CSV of specific sites, you may grant `Sites.Selected` on both Microsoft Graph and SharePoint and pre-grant read access on each target site instead of tenant-wide `Sites.Read.All`.
 *   *Data Access Note:* **Shallow Scan** reads metadata only via SharePoint REST. **Deep Scan** downloads up to the first 10 KB of each file to detect encrypted files.
 
-5.  Click **Add permissions**.
-6.  **Crucial Step**: Click **"Grant admin consent for [Your Organization]"** and confirm "Yes". All status icons should turn green.
+1.  Click **Add permissions**.
+2.  **Crucial Step**: Click **"Grant admin consent for [Your Organization]"** and confirm "Yes". All status icons should turn green.
 
 ### 3. Get Credentials & Configure Certificate (for Files Shallow Scan)
 You will need three values from your App Registration:
@@ -351,7 +353,7 @@ Click **"Show Advanced Settings"** to tune the performance:
            https://contoso.sharepoint.com/
            ```
            *Note*: Entries are validated against the enabled site types (Personal Sites vs. SharePoint Sites). Invalid entries that fail discovery are skipped and logged.
-        2. **Recalculate ETA from Existing Site Report (`site_report_<timestamp>.csv`)**: If you already ran a Shallow Scan or Deep Scan and want to recalculate migration batches/ETAs (e.g., with a different **Max Parallel Batches** setting) without re-scanning the tenant, upload the previously generated `site_report_<timestamp>.csv` from the per-user `MigrationPlanner/outputs/<timestamp>/` directory (see [Local Data Handling & Retention](#local-data-handling--retention) for its location on each operating system). Both OneDrive and SharePoint site report CSVs (from Shallow Scan or Deep Scan) are supported.
+        2. **Recalculate ETA from Existing Site Report (`site_report_<timestamp>.csv`)**: If you already ran a Shallow Scan or Deep Scan and want to recalculate migration batches/ETAs (e.g., with a different **Max Parallel Batches** setting) without re-scanning the tenant, upload the previously generated `site_report_<timestamp>.csv` from the per-user `MigrationPlanner/outputs/<timestamp>/` directory (see [Local Data Handling and Retention](#local-data-handling-and-retention) for its location on each operating system). Both OneDrive and SharePoint site report CSVs (from Shallow Scan or Deep Scan) are supported.
            *License tier*: ETAs depend on the tenant's SharePoint license count. If **Tenant ID**, **Client ID** and **Client Secret** are provided, the tool signs in and fetches licenses from Microsoft Graph (`subscribedSkus`; only the `LicenseAssignment.Read.All` permission is needed, no certificate). Credentials are optional: if they are blank, incomplete, invalid, lack the permission, or the license call fails, ETAs assume the lowest license tier (≤1,000 licenses) and the results dashboard shows a warning banner with the reason.
            *Disclaimer*: When recalculating ETAs from an uploaded `site_report.csv`, detailed drill-down tables such as *Large Resources* and *File Size Distribution* are omitted; refer to your original scan report for those tables.
 
@@ -441,7 +443,7 @@ The top cards display the total scope of the migration:
 
 The CSV report would include additional details at the more granular site level.
 
-### 2. Timeline Estimates & Parallel Batches
+#### 2. Timeline Estimates & Parallel Batches
 The tool calculates an Estimated Completion Time (ETA) based on the email corpus using a heuristic based logic:
 *   **User Ordering**: Users are sorted in Ascending Order (Lightest users -> Heaviest users). The lightest users are packed into Batch 1, while the heaviest users usually end up in the final batches.
 *   Max(Emails , (Calendar Events + Contacts), In-Place Archives, Group Mails) determines the sorting logic.
@@ -496,7 +498,7 @@ The top cards display the total scope of the Chat/Teams migration:
 
 ## Outputs & Artifacts
 
-### Local Data Handling & Retention
+### Local Data Handling and Retention
 
 *   **Per-User Application Data Directory**: Generated CSV reports and suggested batch files are written to an owner-restricted per-user application data directory (`%LOCALAPPDATA%\MigrationPlanner\outputs\<timestamp>\` on Windows, `~/Library/Application Support/MigrationPlanner/outputs/<timestamp>/` on macOS, or `$XDG_DATA_HOME/MigrationPlanner/outputs/<timestamp>/` / `~/.local/share/MigrationPlanner/outputs/<timestamp>/` on Linux).
 *   **Owner-Only Permissions**: Output directories are created with `0700` permissions and generated CSV files with `0600` permissions on macOS and Linux, and owner-only ACLs on Windows.
