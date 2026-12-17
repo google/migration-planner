@@ -153,7 +153,7 @@ class TestMigrationScanner(unittest.TestCase):
   def test_fetch_users_joined_teams_batch(self):
     """Verify fetch_users_joined_teams_batch successfully resolves joined teams."""
     users = [{"id": "user1"}, {"id": "user2"}]
-    
+
     def mock_batch(*args, **kwargs):
       requests = args[4]
       self.assertEqual(len(requests), 2)
@@ -166,11 +166,11 @@ class TestMigrationScanner(unittest.TestCase):
 
     self.client.execute_batch_request.side_effect = mock_batch
     self.scanner.chat_batch_limiter = mock.Mock()
-    
+
     unique_teams = self.scanner.fetch_users_joined_teams_batch(
         self.token_manager, users
     )
-    
+
     self.assertEqual(unique_teams, {"teamA": "Team A", "teamB": "Team B"})
 
   def test_fetch_user_chat_counts_batch_with_pagination(self):
@@ -447,7 +447,7 @@ class TestChatScannerService(unittest.TestCase):
   def test_execute_scan_heuristics_with_csv(self, mock_exists, mock_read_csv):
     """Verify heuristics mode uses CSV baseline."""
     mock_exists.return_value = True
-    
+
     real_df = pd.DataFrame({
         "Email or Team ID": ["user1@test.com", "user2@test.com", "team1", "team2"],
         "Type": ["User", "User", "Team", "Team"]
@@ -465,12 +465,12 @@ class TestChatScannerService(unittest.TestCase):
     scanner_mock = mock.Mock()
     scanner_mock.fetch_report_user_detail.return_value = {"total_users": 100, "total_chats": 1000}
     scanner_mock.fetch_report_team_activity.return_value = {"teams": 10, "channels": 50, "messages": 5000}
-    
+
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
-        
+
         result = self.service.execute_scan(config, self.token_manager, 10)
-        
+
         self.assertEqual(result["total_users"], 2)
         self.assertEqual(result["total_teams"], 2)
         self.assertEqual(result["private_chats"], 100) # 2 * 150 / 3
@@ -481,7 +481,7 @@ class TestChatScannerService(unittest.TestCase):
   def test_execute_scan_sampling_with_csv(self, mock_exists, mock_read_csv):
     """Verify sampling mode uses CSV entities."""
     mock_exists.return_value = True
-    
+
     real_df = pd.DataFrame({
         "Email or Team ID": ["user1@test.com", "user2@test.com", "team1", "team2"],
         "Type": ["User", "User", "Team", "Team"]
@@ -506,16 +506,16 @@ class TestChatScannerService(unittest.TestCase):
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
-        
+
         self.service._scan_sampled_chats = mock.Mock(return_value=(10, 20, 2))
-        
+
         async def mock_async_scan(*args, **kwargs):
             return 100, 2
-            
+
         self.service._scan_sampled_channels_async = mock_async_scan
-        
+
         result = self.service.execute_scan(config, self.token_manager, 10)
-        
+
         self.assertEqual(result["total_users"], 2)
         self.assertEqual(result["total_teams"], 2)
         self.assertEqual(result["channels"], 3)
@@ -532,7 +532,7 @@ class TestChatScannerService(unittest.TestCase):
   def test_execute_scan_sampling_with_overlapping_chats(self, mock_exists, mock_read_csv):
     """Verify sampling mode deduplicates overlapping chats across users."""
     mock_exists.return_value = True
-    
+
     real_df = pd.DataFrame({
         "Email or Team ID": ["user1@test.com", "user2@test.com"],
         "Type": ["User", "User"]
@@ -559,29 +559,29 @@ class TestChatScannerService(unittest.TestCase):
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
-        
+
         # We sample 100%, so both unique chats (chat1 and chat_shared) are scanned.
         # Suppose scan of those 2 unique chats returns 10 messages and 6 memberships in total.
         self.service._scan_sampled_chats = mock.Mock(return_value=(10, 6, 2))
-        
+
         async def mock_async_scan(*args, **kwargs):
             return 0, 0
-            
+
         self.service._scan_sampled_channels_async = mock_async_scan
-        
+
         result = self.service.execute_scan(config, self.token_manager, 10)
-        
+
         self.assertEqual(result["total_users"], 2)
         # Unique chats: 'chat1', 'chat_shared' -> total 2 unique chats
         self.assertEqual(result["private_chats"], 2)
-        
+
         # Average messages per chat = 10 / 2 = 5
         # Average memberships per chat = 6 / 2 = 3
         # user1 claims both 'chat1' and 'chat_shared' -> 2 chats, messages = 10, memberships = 6
         self.assertEqual(result["u_map"]["user1@test.com"]["chats"], 2)
         self.assertEqual(result["u_map"]["user1@test.com"]["messages"], 10)
         self.assertEqual(result["u_map"]["user1@test.com"]["memberships"], 6)
-        
+
         # user2's 'chat_shared' was already claimed by user1 -> 0 additional unique chats
         self.assertEqual(result["u_map"]["user2@test.com"]["chats"], 0)
         self.assertEqual(result["u_map"]["user2@test.com"]["messages"], 0)
@@ -627,7 +627,7 @@ class TestChatScannerService(unittest.TestCase):
   def test_execute_scan_sampling_with_only_teams_csv(self, mock_exists, mock_read_csv):
     """Verify sampling mode works with only teams in CSV."""
     mock_exists.return_value = True
-    
+
     real_df = pd.DataFrame({
         "Email or Team ID": ["team1", "team2"],
         "Type": ["Team", "Team"]
@@ -648,12 +648,12 @@ class TestChatScannerService(unittest.TestCase):
 
     with mock.patch('chat.chat_service.ChatScannerService._scan_sampled_channels_async') as mock_async_scan:
         mock_async_scan.return_value = (100, 2)
-        
+
         with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
             mock_scanner_class.return_value = scanner_mock
-            
+
             result = self.service.execute_scan(config, self.token_manager, 10)
-            
+
             self.assertEqual(result["total_users"], 0)
             self.assertEqual(result["total_teams"], 2)
             self.assertEqual(result["channels"], 3)
@@ -664,7 +664,7 @@ class TestChatScannerService(unittest.TestCase):
   def test_execute_scan_sampling_with_only_users_csv(self, mock_exists, mock_read_csv):
     """Verify sampling mode resolves teams from users if no teams in CSV."""
     mock_exists.return_value = True
-    
+
     real_df = pd.DataFrame({
         "Email or Team ID": ["user1@test.com", "user2@test.com"],
         "Type": ["User", "User"]
@@ -690,16 +690,16 @@ class TestChatScannerService(unittest.TestCase):
 
     with mock.patch('chat.chat_service.MigrationScanner') as mock_scanner_class:
         mock_scanner_class.return_value = scanner_mock
-        
+
         self.service._scan_sampled_chats = mock.Mock(return_value=(10, 20, 2))
-        
+
         async def mock_async_scan(*args, **kwargs):
             return 100, 2
-            
+
         self.service._scan_sampled_channels_async = mock_async_scan
-        
+
         result = self.service.execute_scan(config, self.token_manager, 10)
-        
+
         self.assertEqual(result["total_users"], 2)
         self.assertEqual(result["total_teams"], 1)
         self.assertEqual(result["channels"], 2)

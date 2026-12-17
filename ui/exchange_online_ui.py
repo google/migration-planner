@@ -275,7 +275,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     # Advanced Content
     ui_utils.build_eo_resource_checkbox_list(self, ctk)
     ui_utils.build_eo_additional_settings(self, ctk)
-    
+
     # Concurrency settings
     ui_utils.build_concurrency_settings_slider(self, ctk)
 
@@ -437,8 +437,8 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           card_frame, "Shared Mails", f"{data['total_shared_mails']:,}", "👥📧"
       )
       self.create_stat_card(
-          card_frame, 
-          "Group Mails", 
+          card_frame,
+          "Group Mails",
           f"{data['total_group_mails']:,}",
           "👥📧",
           sub=f"({data['total_group_threads']:,} {'Group Thread' if data['total_group_threads'] == 1 else 'Group Threads'})",
@@ -1198,7 +1198,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       if widget.winfo_exists():  # <-- Add this check!
         widget.configure(
             text=icon, text_color=COLOR_PRIMARY
-        ) 
+        )
     self.after(80, lambda: self.animate_spinner(source))
 
   def update_progress(self, msg):
@@ -1318,25 +1318,25 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
               label = "Posts"
             else:
               label = source
-              
+
             widget_lbl = self.prog_widgets[source]["lbl"]
             if widget_lbl.winfo_exists():
               text_parts = [
                   f"{entity_type}: {users_proc - users_fail - users_partially_failed} succeeded",
                   f"{users_fail} failed"
               ]
-              
+
               if users_partially_failed > 0:
                 text_parts.append(f"{users_partially_failed} partially failed")
               if users_skipped > 0:
                 text_parts.append(f"{users_skipped} skipped")
-              
+
               base_text = ", ".join(text_parts)
-              extra_text = msg.get("extra_text", None)    
+              extra_text = msg.get("extra_text", None)
               if extra_text:
                 base_text += f" | {extra_text}"
               final_text = f"{base_text} | {label}: {cumulative:,}"
-              
+
               widget_lbl.configure(
                   text=final_text
               )
@@ -1490,7 +1490,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           None,
           confirm_overprivileged=self._confirm_overprivileged,
       )
-      
+
       # 3. User Discovery
       all_users, existing_data, groups, shared_mailboxes = self._resolve_target_users(config, manager, one_token_per_app_manager)
 
@@ -1637,7 +1637,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           if mail_type not in ["User", "Shared", "Group Mailbox"]:
             self.log_msg(f"Unknown mail type for {upn}: {mail_type}. Proceeding with the assumption it is a user!")
             mail_type = "User"
-          
+
           if mail_type == "Group Mailbox":
             groups_to_resolve.append(row[col])
 
@@ -1673,7 +1673,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
               "Missing Credentials for Delta Scan (CSV missing some columns)."
           )
       if not one_token_per_app_manager and (
-          (config.scan_in_place_archives and not have_in_place_archives) or 
+          (config.scan_in_place_archives and not have_in_place_archives) or
           (config.scan_email and config.recursive_email_scan and not have_email)
       ):
         raise Exception("Missing Credentials for Hierarchical Scan.")
@@ -1795,7 +1795,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         ]
     else:
       all_users = self._get_all_users_graph(manager)
-    
+
     shared_mailboxes = []
     if config.scan_shared_mail_boxes and scanning_required:
       estimator = self.factory.get_shared_mailbox_estimator(hard_reset=True)
@@ -1819,7 +1819,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           groups = [{"id": None, "mail": row} for row in groups_to_resolve]
       else:
         groups = estimator.get_group_id_to_mail_mapping()
-          
+
     # Mailbox access granted through Exchange RBAC for Applications is not
     # visible in the token, so it is checked once here, before the per-user
     # scan starts.
@@ -1831,11 +1831,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       all_users = all_users * mult
 
     self.ui_update(
-      "user_discovery", 
-      status="Done", 
-      count=len(all_users) + len(shared_mailboxes) + len(groups), 
-      user_count=len(all_users), 
-      shared_mailbox_count=len(shared_mailboxes), 
+      "user_discovery",
+      status="Done",
+      count=len(all_users) + len(shared_mailboxes) + len(groups),
+      user_count=len(all_users),
+      shared_mailbox_count=len(shared_mailboxes),
       group_count=len(groups)
     )
     return all_users, existing_data, groups, shared_mailboxes
@@ -1912,7 +1912,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         return int(float(val))
       except:
         return 0
-    
+
     def _is_valid_email( val):
       return bool(re.match(r'^[^@]+@[^@]+\.[^@]+$', val))
 
@@ -1957,7 +1957,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         if have_shared_mails and config.scan_shared_mail_boxes:
           row["Shared Mail Count"] = safe_int(src.get("Shared Mail Count", 0))
       csv_rows.append(row)
-    
+
     for u in groups:
       mail_id = u["mail"]
       key = str(mail_id).lower().strip()
@@ -2018,7 +2018,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     return csv_rows, stats
 
   def run_batch_scan(
-    self, 
+    self,
     resource_type: str,
     config: ScanConfig,
     user_chunks: List[List[Dict[str, Any]]],
@@ -2027,7 +2027,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     stats: Dict[str, int],
     total_users: int,
     log_freq: int = 10
-  ) -> List[Dict[str, str]]: 
+  ) -> List[Dict[str, str]]:
     self.log_msg(f"\n--- Starting {resource_type.upper()} Scan ---")
     processed_users = 0
     phase_total = 0
@@ -2042,7 +2042,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       estimator = self.factory.get_shared_mailbox_estimator()
     elif resource_type == "messages":
       estimator = self.factory.get_email_estimator()
-    
+
     total_failures = []
     partial_failures = []
 
@@ -2053,7 +2053,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       future_to_failures_map: Dict[Future, List[Dict[str, Any]]] = {}
       for chunk in user_chunks:
         failures = []
-        future = executor.submit(estimator.calculate_resource_count, 
+        future = executor.submit(estimator.calculate_resource_count,
             {"user_ids" : [row["User ID / Group ID"] if row["User ID / Group ID"] is not None else row["User Principal Name / Group Mail"] for row in chunk]}, failures)
         future_to_chunk_map[future] = chunk
         future_to_failures_map[future] = failures
@@ -2065,25 +2065,25 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         chunk = future_to_chunk_map[f]
         chunk_result = f.result()
         chunk_count += 1
-      
+
         processed_users += len(chunk)
         chunk_total = sum(value for user_id, value in chunk_result.items())
         phase_total += chunk_total
-        
+
         id_to_upn_map = {row["User ID / Group ID"]: row["User Principal Name / Group Mail"] for row in chunk if row.get("User ID / Group ID") is not None}
-        
+
         complete_failures = [failure for failure in future_to_failures_map[f] if failure["isPartial"] == False]
         chunk_partial_failures = [failure for failure in future_to_failures_map[f] if failure["isPartial"] == True]
         total_failures += [
           {
-            "user": id_to_upn_map.get(failure["userId"], failure["userId"]), 
-            "cause": f"[{failure['statusCode'] if 'statusCode' in failure else None}] {failure['message']}", 
+            "user": id_to_upn_map.get(failure["userId"], failure["userId"]),
+            "cause": f"[{failure['statusCode'] if 'statusCode' in failure else None}] {failure['message']}",
             "type": failure.get("type")
-          } for failure in complete_failures if failure["userId"] is not None] 
+          } for failure in complete_failures if failure["userId"] is not None]
         partial_failures += [
           {
-            "user": id_to_upn_map.get(failure["userId"], failure["userId"]), 
-            "cause": f"[{failure['statusCode'] if 'statusCode' in failure else None}] {failure['message']}", 
+            "user": id_to_upn_map.get(failure["userId"], failure["userId"]),
+            "cause": f"[{failure['statusCode'] if 'statusCode' in failure else None}] {failure['message']}",
             "failed_resource": failure["folderId"] if "folderId" in failure else None,
             "type": failure.get("type")
           } for failure in chunk_partial_failures if failure["userId"] is not None]
@@ -2118,17 +2118,17 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         for user in chunk:
           # Use the same key resolution logic as was used for submission
           key = user["User ID / Group ID"] if user["User ID / Group ID"] is not None else user["User Principal Name / Group Mail"]
-          
+
           if resource_type == "in_place_archives":
             user["In Place Archive Count"] = chunk_result.get(key, 0)
           elif resource_type == "shared_mails":
             user["Shared Mail Count"] = chunk_result.get(key, 0)
           elif resource_type == "messages":
             user["Email Count"] = chunk_result.get(key, 0)
-        
+
         stat_key = "emails" if resource_type == "messages" else resource_type
         stats[stat_key] += chunk_total
-        
+
       if self.stop_scan_event.is_set():
         pending_users_count = total_users - processed_users
         self.ui_update(
@@ -2185,7 +2185,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
     executor = ThreadPoolExecutor(max_workers=config.concurrency)
     estimator = self.factory.get_group_mailbox_estimator(hard_reset=True)
-    
+
     total_failures = []
 
     # Failsafe to avoid thread leak in case of unexpected failures
@@ -2195,7 +2195,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       future_to_failures_map: Dict[Future, List[Dict[str, Any]]] = {}
       for chunk in group_chunks:
         failures = []
-        future = executor.submit(estimator.calculate_resource_count, 
+        future = executor.submit(estimator.calculate_resource_count,
             {"group_ids" : [row["User ID / Group ID"] for row in chunk]}, failures)
         future_to_chunk_map[future] = chunk
         future_to_failures_map[future] = failures
@@ -2207,7 +2207,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         chunk = future_to_chunk_map[f]
         chunk_result_posts, chunk_result_threads = f.result()
         chunk_count += 1
-      
+
         processed_groups += len(chunk)
         chunk_posts = sum(value for user_id, value in chunk_result_posts.items())
         chunk_threads = sum(value for user_id, value in chunk_result_threads.items())
@@ -2219,11 +2219,11 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
         total_failures += [
           {
-            "group": id_to_upn_map.get(failure["groupId"], failure["groupId"]), 
-            "cause": f"[{failure['statusCode'] if 'statusCode' in failure else None}] {failure['message']}", 
+            "group": id_to_upn_map.get(failure["groupId"], failure["groupId"]),
+            "cause": f"[{failure['statusCode'] if 'statusCode' in failure else None}] {failure['message']}",
             "type": failure.get("type")
-          } for failure in complete_failures if failure.get("groupId") is not None] 
-        
+          } for failure in complete_failures if failure.get("groupId") is not None]
+
         groups_failed += len(
             set(failure["groupId"] for failure in complete_failures if failure.get("groupId") is not None)
         )
@@ -2252,10 +2252,10 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           key = group["User ID / Group ID"]
           group["Group Post Count"] = chunk_result_posts.get(key, 0)
           group["Group Thread Count"] = chunk_result_threads.get(key, 0)
-        
+
         stats[resource_type] += chunk_posts
         stats["group_threads"] += chunk_threads
-        
+
       if self.stop_scan_event.is_set():
         pending_groups_count = total_groups - processed_groups
         self.log_msg(
@@ -2441,7 +2441,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       if can_scan and (not has_in_place_archives_data or config.user_source == "tenant"):
         self.ui_update("phase_status", source="in_place_archives", status="running")
         failed_in_place_archives, partial_in_place_archive_failures = self.run_batch_scan(
-            "in_place_archives", 
+            "in_place_archives",
             config,
             user_chunks, manager, one_token_per_app_manager, stats, total_users
         )
@@ -2463,7 +2463,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
       if can_scan and (not has_shared_mails_data or config.user_source == "tenant"):
         self.ui_update("phase_status", source="shared_mails", status="running")
         failed_shared_mails, partial_shared_mail_box_failures = self.run_batch_scan(
-            "shared_mails", 
+            "shared_mails",
             config,
             shared_chunks, manager, None, stats, total_shared
         )
@@ -2481,7 +2481,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
             total=total_shared,
         )
         self.ui_update("phase_status", source="shared_mails", status="complete")
-    
+
     if config.scan_group_mail_boxes:
       if can_scan and (not has_group_mails_data or config.user_source == "tenant"):
         self.ui_update("phase_status", source="group_mails", status="running")
@@ -2530,7 +2530,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         for f in failed_contacts:
           self.log_msg(f"User: {f['user']} | Cause: {f['cause']}")
         self.log_msg("")  # Add blank line
-      
+
       if failed_in_place_archives:
         self.log_msg("In Place Archive Migration Failures")
         for f in failed_in_place_archives:
@@ -2538,7 +2538,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           user_upn = self.id_to_display_name[f["user"]] if f["user"] in self.id_to_display_name else f["user"]
           self.log_msg(f"{prefix} User: {user_upn} | Cause: {f['cause']}")
         self.log_msg("")  # Add blank line
-      
+
       if failed_shared_mails:
         self.log_msg("Shared Mail Box Migration Failures")
         for f in failed_shared_mails:
@@ -2546,7 +2546,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           shared_mailbox_upn = self.id_to_display_name[f["user"]] if f["user"] in self.id_to_display_name else f["user"]
           self.log_msg(f"{prefix} Shared Mail Box: {shared_mailbox_upn} | Cause: {f['cause']}")
         self.log_msg("")  # Add blank line
-      
+
       if failed_group_mails:
         self.log_msg("Group Mail Box Migration Failures")
         for f in failed_group_mails:
@@ -2556,7 +2556,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         self.log_msg("")  # Add blank line
 
       self.log_msg("=" * 40)
-    
+
     if partial_in_place_archive_failures or partial_shared_mail_box_failures or partial_email_failures:
       if partial_in_place_archive_failures:
         self.log_msg("In Place Archive Migration Partial Failures")
@@ -2564,14 +2564,14 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           prefix = "[WARNING]" if f.get("type", None) == FailureType.NOT_FOUND else "[ERROR]"
           self.log_msg(f"{prefix} User: {f['user']} | Cause: {f['cause']} | Failed Resource: {f['failed_resource']}")
         self.log_msg("")  # Add blank line
-      
+
       if partial_shared_mail_box_failures:
         self.log_msg("Shared Mail Box Migration Partial Failures")
         for f in partial_shared_mail_box_failures:
           prefix = "[WARNING]" if f.get("type", None) == FailureType.NOT_FOUND else "[ERROR]"
           self.log_msg(f"{prefix} Shared Mail Box: {f['user']} | Cause: {f['cause']} | Failed Resource: {f['failed_resource']}")
         self.log_msg("")  # Add blank line
-      
+
       if partial_email_failures:
         self.log_msg("Email Migration Partial Failures")
         for f in partial_email_failures:
@@ -2763,7 +2763,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
     phase_total = 0
     phase_events = 0
     phase_cals = 0
-    
+
     executor = ThreadPoolExecutor(max_workers=workers)
     try:
       # Map the Future to its specific chunk so we know exactly how many users it contained
@@ -2945,7 +2945,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
         total_emails = subset_df["Email Count"].tolist()
         encrypted_emails = subset_df["Encrypted Email Count"].tolist()
         unencrypted_emails = [max(0, t - e) for t, e in zip(total_emails, encrypted_emails)]
-        
+
         eta_email = calculate_batch_duration(
             unencrypted_emails,
             ETA_EMAIL_GLOBAL_LIMIT,
@@ -3116,7 +3116,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
                 current["total_shared_mails"] += next_batch["total_shared_mails"]
                 current["total_group_mails"] += next_batch["total_group_mails"]
                 current["total_group_threads"] += next_batch["total_group_threads"]
-                
+
                 if "constituent_chunks" not in current:
                   current["constituent_chunks"] = [
                       {"start_idx": current["start_idx"], "end_idx": current["end_idx"]}
@@ -3132,7 +3132,7 @@ class MigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
 
                 merged_batches.append(current)
                 current = next_batch
-            
+
             if "constituent_chunks" in current:
               parts = [df_sorted.iloc[p["start_idx"]:p["end_idx"]] for p in current["constituent_chunks"]]
               merged_subset = pd.concat(parts)

@@ -1,12 +1,14 @@
-# Runs the full offline unit test suite on pull requests.
+# Runs the full offline unit test suite on pushes and pull requests to main.
 # Uses only read-only token permissions, no secrets, and SHA-pinned actions.
 # Dependencies come from the hash-locked requirements.lock.
 
 name: Unit tests
 
 on:
+  push:
+    branches: [main]
   pull_request:
-    branches: [main, test/refactoring-changes-consolidation]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

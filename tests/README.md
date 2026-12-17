@@ -40,7 +40,8 @@ python3 -m unittest \
 
 The load tests replay a large synthetic tenant. That tenant is **not checked
 in** (`.gitignore` excludes `tests/*/test_data/`), so it has to be generated
-once before the suite can run. Without it the suite fails fast with
+once before the suite can run. Without it the suite fails fast with:
+
 `FileNotFoundError: Test data not found at ... Please run data_state_creator.py first.`
 
 ```bash

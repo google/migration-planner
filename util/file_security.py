@@ -21,6 +21,7 @@ applied on top of the access inherited from the user profile.
 
 import contextlib
 import functools
+import importlib
 import logging
 import ntpath
 import os
@@ -49,7 +50,7 @@ def _is_windows() -> bool:
 def _system32_dir() -> str:
   """Returns the Windows system directory, for example C:\\Windows\\System32."""
   try:
-    import ctypes  # pylint: disable=g-import-not-at-top
+    ctypes = importlib.import_module("ctypes")
 
     buffer = ctypes.create_unicode_buffer(260)
     length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))

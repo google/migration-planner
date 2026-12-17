@@ -16,6 +16,7 @@
 
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import pathlib
@@ -31,6 +32,8 @@ from requests.adapters import HTTPAdapter
 
 from chat import chat_service
 from core import cert_auth
+from estimators import file_estimator
+from estimators.files_shallow import shallow_file_estimator
 from tests.files.cert_auth_test import CertAuthTestBase
 from tests.util import entra_fakes
 from ui import files_ui
@@ -909,9 +912,6 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
   def test_file_estimator_encodes_user_email_and_fails_fast_on_disallowed_host(
       self,
   ):
-    from concurrent.futures import ThreadPoolExecutor  # pylint: disable=g-import-not-at-top
-    from estimators import file_estimator  # pylint: disable=g-import-not-at-top
-
     session = mock.Mock()
     session.cloud_host_policy = security_validators.get_cloud_host_policy(
         cloud="commercial"
@@ -1025,8 +1025,6 @@ class AuthAndConnectorHardeningTest(CertAuthTestBase):
         )
 
   def test_shallow_estimator_validates_urls_and_strips_443_on_preauth(self):
-    from estimators.files_shallow import shallow_file_estimator  # pylint: disable=g-import-not-at-top
-
     session = security_validators.AllowlistedSession(cloud="commercial")
     self.addCleanup(session.close)
     cert_mgr = mock.Mock()

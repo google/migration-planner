@@ -14,6 +14,7 @@
 
 """TLS configuration helpers backed by the OS certificate trust store."""
 
+import importlib
 import logging
 import re
 import ssl
@@ -63,7 +64,7 @@ def _import_supported_truststore(required_api: str) -> types.ModuleType | None:
     required_api: Name of the truststore callable the caller needs.
   """
   try:
-    import truststore  # pylint: disable=g-import-not-at-top
+    truststore = importlib.import_module("truststore")
   except ImportError:
     logger.warning(
         "truststore package not installed; using default verified CA bundle. "

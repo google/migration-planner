@@ -95,7 +95,9 @@ class DependencyCheckResult:
         "expected_packages": self.expected_count,
         "matched_packages": self.matched_count,
         "missing_packages": list(self.missing_packages),
-        "mismatched_packages": [dict(item) for item in self.mismatched_packages],
+        "mismatched_packages": [
+            dict(item) for item in self.mismatched_packages
+        ],
         "duplicate_packages": [dict(item) for item in self.duplicate_packages],
         "lockfile_sha256": self.lockfile_sha256,
         "manifest_sha256": self.manifest_sha256,
@@ -151,9 +153,9 @@ def _compute_lf_sha256(path: Path) -> str:
   return hashlib.sha256(raw).hexdigest()
 
 
-def _collect_installed_distributions() -> dict[
-    str, list[importlib.metadata.Distribution]
-]:
+def _collect_installed_distributions() -> (
+    dict[str, list[importlib.metadata.Distribution]]
+):
   """Single-pass scan of installed distributions, deduplicated by real path."""
   installed: dict[str, list[importlib.metadata.Distribution]] = {}
   seen_paths: set[str] = set()
@@ -261,9 +263,9 @@ def check_dependencies(
     env_key: str | None = None,
     verify_record: bool = False,
     use_cache: bool = True,
-    installed_distributions: dict[
-        str, list[importlib.metadata.Distribution]
-    ] | None = None,
+    installed_distributions: (
+        dict[str, list[importlib.metadata.Distribution]] | None
+    ) = None,
 ) -> DependencyCheckResult:
   """Checks installed packages against the per-OS/per-Python lockfile manifest.
 
@@ -466,7 +468,9 @@ def check_dependencies(
             record_verification="skipped",
             record_mismatches=(),
             record_elapsed_ms=None,
-            detail="requirements.manifest.json does not match requirements.lock.",
+            detail=(
+                "requirements.manifest.json does not match requirements.lock."
+            ),
         )
     )
 
@@ -600,7 +604,7 @@ def format_run_log_line(result: DependencyCheckResult) -> str:
   """
   if result.status == "ok":
     return (
-        f"Dependency lock check: ok "
+        "Dependency lock check: ok "
         f"({result.matched_count}/{result.expected_count} packages matched, "
         f"env={result.environment_key}, in_venv={result.in_venv}, "
         f"{result.elapsed_ms:.1f} ms)"
@@ -611,7 +615,9 @@ def format_run_log_line(result: DependencyCheckResult) -> str:
       if result.status == "drift"
       else "Dependency lock check could not verify this environment"
   )
-  remediation = _REMEDIATION_HINTS.get(result.status, _REMEDIATION_HINTS["drift"])
+  remediation = _REMEDIATION_HINTS.get(
+      result.status, _REMEDIATION_HINTS["drift"]
+  )
   return (
       f"[WARNING] {headline} (status={result.status}, "
       f"env={result.environment_key}, in_venv={result.in_venv}): {summary}. "

@@ -66,10 +66,10 @@ class UrlInvoker():
 
     # Warning: Doesn't have support for paginated responses. They are handled in the callers themselves
     def invoke(
-        self, 
-        url: str, 
-        batch: List[Dict[str, Any]], 
-        logger: Callable[[str], None], 
+        self,
+        url: str,
+        batch: List[Dict[str, Any]],
+        logger: Callable[[str], None],
         stop_event: Optional[threading.Event] = None,
         context: str = ""
     ) -> List[Dict[str, Any]]:
@@ -105,7 +105,7 @@ class UrlInvoker():
                         stop_event,
                         context
                     )
-                
+
                 final_responses += get_success_responses(responses)
                 failed_responses = get_failed_responses_that_can_be_retried(responses)
                 failed_response_ids = [response["id"] for response in failed_responses]
@@ -157,7 +157,7 @@ class UrlInvoker():
         while pending_requests and current_try < max_retries:
             if stop_event and stop_event.is_set():
                 break
-            
+
             current_try += 1
 
             throttle_sleep = 0.0
@@ -178,10 +178,10 @@ class UrlInvoker():
                         break
                 else:
                     time.sleep(throttle_sleep)
-            
+
             # Add jitter to stagger requests after lock is released
             # Sleeps randomly between 0.1 and 2.0 seconds
-            time.sleep(random.uniform(0.1, 2.0)) 
+            time.sleep(random.uniform(0.1, 2.0))
 
             payload = {"requests": pending_requests}
 
@@ -408,4 +408,3 @@ class UrlInvoker():
             )
 
         return successful_responses
-

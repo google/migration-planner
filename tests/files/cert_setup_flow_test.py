@@ -89,6 +89,7 @@ class CertificateSetupFlowTest(CertAuthTestBase):
     try:
       return func(), None
     except Exception as error:  # pylint: disable=broad-except
+      # Mirrors _run_with_progress by capturing any callback error for assertions.
       return None, error
 
   def _ensure(self, config=None):

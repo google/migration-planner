@@ -242,7 +242,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
     # Shallow Scan Toggle
     shallow_ui_helpers.build_shallow_scan_toggle(self, ctk)
-    
+
     # Site Options
     ctk.CTkLabel(
         self.adv_frame,
@@ -250,10 +250,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         font=FONT_BODY_BOLD,
         text_color=COLOR_TEXT_MAIN,
     ).pack(anchor="w", padx=15, pady=(10, 5))
-    
+
     site_options_frame = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
     site_options_frame.pack(fill="x", padx=15)
-    
+
     self.cb_personal_sites = ctk.CTkCheckBox(
         site_options_frame,
         text="Personal Sites (OneDrive)",
@@ -263,7 +263,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         border_color=COLOR_TEXT_SUB,
     )
     self.cb_personal_sites.pack(side="left", padx=10)
-    
+
     self.cb_sharepoint_sites = ctk.CTkCheckBox(
         site_options_frame,
         text="SharePoint Sites",
@@ -329,7 +329,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.cb_depth_report.pack(side="left", padx=10)
 
     shallow_ui_helpers.on_shallow_scan_toggle(self)
-    
+
     # Concurrency settings
     ui_utils.build_concurrency_settings_slider(self, ctk, useConcurrencyHeading=True)
 
@@ -516,21 +516,21 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             max_depth = msg.get("maxDepth", 0)
             folder_exceeding = msg.get("folderCountExceedingDepthLimit", 0)
             file_exceeding = msg.get("fileCountExceedingDepthLimit", 0)
-            
+
             text_parts = []
             if folder_count > 0 or file_count > 0:
                 text_parts.append(f"Folders: {folder_count}")
                 text_parts.append(f"Files: {file_count}")
                 text_parts.append(f"Max Depth: {max_depth}")
-            
+
             if folder_exceeding > 0 or file_exceeding > 0:
                 text_parts.append(f"Folders with Depth > Limit: {folder_exceeding}")
                 text_parts.append(f"Files with Depth > Limit: {file_exceeding}")
-                
+
             skipped_folders = msg.get("skippedFolderCount", 0)
             if skipped_folders > 0:
                 text_parts.append(f"Skipped Roots: {skipped_folders}")
-                
+
             final_text = " | ".join(main_part + text_parts)
             widget_lbl = self.prog_widgets[source]["lbl"]
             if widget_lbl.winfo_exists():
@@ -547,7 +547,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def _try_get_metrics_from_csv_report(self, config):
     if self.user_source.get() != "csv" or not config.csv_path or not os.path.exists(config.csv_path):
       return None
-      
+
     try:
       df = pd.read_csv(config.csv_path, keep_default_na=False)
     except Exception:
@@ -620,7 +620,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     has_version_cols = versions_corpus_col in df.columns and versions_files_col in df.columns
     version_rows = 0
     version_fallback_rows = 0
-    
+
     for _, row in df.iterrows():
       site_id = str(row[id_col]).strip()
       folder_cnt = _safe_int(row.get("Folder Count", 0))
@@ -632,12 +632,12 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       )
       dl_cnt = _safe_int(row.get("DL Count", 0))
       failed_dl_cnt = _safe_int(row.get("Failed DL Count", 0))
-      
+
       if "/personal/" in site_id.lower():
         personal_dl_total += dl_cnt
       else:
         team_dl_total += dl_cnt
-        
+
       site_metrics[site_id] = {
           "subsiteCount": _safe_int(row.get("Subsite Count", 0)),
           "dlCount": dl_cnt,
@@ -677,7 +677,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
     self.skipped_actual_scan = True
     dl_total = personal_dl_total + team_dl_total
-    
+
     report_metrics = {
         "isShallowScan": is_shallow_report,
         "siteMetrics": site_metrics,
@@ -775,16 +775,16 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def _get_input_from_csv_if_uploaded(self, config):
     if self.user_source.get() != "csv":
       return {}
-      
+
     if not config.csv_path or not os.path.exists(config.csv_path):
       raise Exception("CSV path invalid or file not found.")
-    
+
     df_input = pd.read_csv(config.csv_path)
     df_input.columns = df_input.columns.str.strip()
-    
+
     include_personal = self.include_personal_sites.get()
     include_team = self.include_team_sites.get()
-    
+
     email_ids = []
     site_urls = []
 
@@ -796,7 +796,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         return "sharepoint"
       else:
         raise ValueError(f"Invalid entity type: {val}")
-    
+
     for _, row in df_input.iterrows():
       entity = str(row["Entity"]).strip()
       row_type = _get_entity_type(entity)
@@ -804,7 +804,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         email_ids.append(entity)
       elif row_type == "sharepoint":
         site_urls.append(entity)
-        
+
     return {"emailIds": email_ids, "siteUrls": site_urls}
 
   def _get_display_name(
@@ -859,7 +859,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           id_to_display_name=id_to_display,
           confirm_overprivileged=self._confirm_overprivileged,
       )
-      
+
       self.skipped_actual_scan = False
       self._last_manifest_path = None
       self._provenance_workload = "files"
@@ -944,7 +944,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       # ==========================================
       t_plan_gen_start = time.time()
       self.ui_update("scan_progress", source="plan_generation", progress=0.5, status="running", extra_text="Calculating migration batches...")
-      
+
       # Extract siteMetrics and build DataFrame
       site_metrics = file_metrics.get("siteMetrics", {})
       if not site_metrics:
@@ -1018,17 +1018,17 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if getattr(self, "val_scan_encrypted_files", False):
             row_data["Encrypted File Count"] = s_data.get("encryptedFileCount", 0)
             row_data["Encrypted File Size"] = s_data.get("encryptedFileSize", 0)
-            
+
         site_data.append(row_data)
       df = pd.DataFrame(site_data)
-      
+
       if self.show_eta:
         df_final, batches_list, total_eta, buckets = (
             shallow_ui_helpers.calculate_shallow_scan_batches(
                 self, df, file_metrics.get("licenseMetrics", {})
             )
         )
-        
+
         file_metrics["batches"] = batches_list
         file_metrics["buckets"] = buckets
         file_metrics["total_eta"] = total_eta
@@ -1060,10 +1060,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           status="running",
           extra_text="Generating reports..."
       )
-      
+
       ts = datetime.now().strftime("%Y%m%d_%H%M%S")
       output_dir = local_storage.get_outputs_dir(ts)
-      
+
       report_path = os.path.join(output_dir, f"site_report_{ts}.csv")
 
       monitor.stop()
@@ -1092,7 +1092,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       self.log_msg(f"CPU Avg/Peak: {avg_cpu:.1f}% / {max_cpu:.1f}%")
       self.log_msg(f"RAM Avg/Peak: {avg_ram:.1f}% / {max_ram:.1f}%")
       self.log_msg("=" * 40)
-      
+
       # Create resolved copy of DataFrame for export to CSV and batches
       df_output = base_df.copy()
       original_site_ids = df_output["Site Id"].copy()
@@ -1111,10 +1111,10 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       df_output.rename(columns={"Site Id": "Site URL/Name"}, inplace=True)
       if "Resource Count" in df_output.columns:
         df_output.drop(columns=["Resource Count"], inplace=True)
-      
+
       csv_utils.safe_to_csv(df_output, report_path, index=False)
       local_storage.restrict_file_permissions(report_path)
-      
+
       batches_dir = local_storage.ensure_private_dir(
           os.path.join(output_dir, "suggested_batches")
       )
@@ -1126,7 +1126,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           csv_utils.safe_to_csv(amr_df, amr_path, index=False)
           local_storage.restrict_file_permissions(amr_path)
           self.log_msg(f"Depth report exported to: {amr_path}")
-      
+
       def _build_entity_export(rows):
         mapping = file_metrics.get("siteIdToMail")
         if mapping:
@@ -1196,7 +1196,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       except Exception as manifest_err:  # pylint: disable=broad-except
         # Provenance is a support signal only; never fail a completed scan over it.
         self.log_msg(f"[WARNING] Could not write provenance manifest: {manifest_err}")
-      
+
       self.log_msg(TEARDOWN_REMINDER)
       for reminder_line in shallow_ui_helpers.certificate_reminder_lines(self):
         self.log_msg(reminder_line)
@@ -1216,7 +1216,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if monitor is not None:
         monitor.stop()
       shallow_ui_helpers.close_scan_certificate_manager(self)
-    
+
   # ==========================
   # VIEW: PROGRESS
   # ==========================
@@ -1462,14 +1462,14 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def create_batch_bar(self, parent, batch, max_eta):
     f = ctk.CTkFrame(parent, fg_color="transparent")
     f.pack(fill="x", padx=20, pady=8)
-    
+
     sites_str = self.format_metric(batch.get("sites", 0))
     dl_count = self.format_metric(batch.get("dl_count", 0))
     folders_str = self.format_metric(batch.get("folder_count", 0))
     files_str = self.format_metric(batch.get("file_count", 0))
     shortcuts_str = self.format_metric(batch.get("shortcut_count", 0))
     size_str = self.format_size(batch.get("corpus_size", 0))
-    
+
     info = (
         f"{batch['name']} - {sites_str} 🏢  |  {dl_count} 📦  |  {folders_str} 📁  |  {files_str} 📄  |  {shortcuts_str} 🔗  |  {size_str} 💾"
     )
@@ -1696,28 +1696,28 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               font=FONT_HEADER_SMALL,
               text_color=COLOR_TEXT_MAIN,
           ).pack(anchor="w", padx=10, pady=(20, 5))
-          
+
           dist_frame = ctk.CTkFrame(self.view_results, fg_color=COLOR_SURFACE, corner_radius=12, border_color=COLOR_OUTLINE_LIGHT, border_width=1)
           dist_frame.pack(fill="x", padx=10, pady=5)
-          
+
           buckets = dist_data.get("Buckets", dist_data.get("buckets", []))
-          
+
           # Header Row
           header_frame = ctk.CTkFrame(dist_frame, fg_color="transparent")
           header_frame.pack(fill="x", padx=15, pady=(10, 5))
           ctk.CTkLabel(header_frame, text="Range", font=FONT_BODY_BOLD, text_color=COLOR_TEXT_MAIN, width=200, anchor="w").pack(side="left")
           ctk.CTkLabel(header_frame, text="Count", font=FONT_BODY_BOLD, text_color=COLOR_TEXT_MAIN, width=150, anchor="w").pack(side="left")
-          
+
           # Data Rows
           for bucket in buckets:
               range_vals = bucket.get("sizeRange", (0, 0))
               range_str = format_range(range_vals[0], range_vals[1])
               file_ids = bucket.get("fileIDs", [])
               count = bucket.get("count", len(file_ids))
-              
+
               row_frame = ctk.CTkFrame(dist_frame, fg_color="transparent")
               row_frame.pack(fill="x", padx=15, pady=3)
-              
+
               ctk.CTkLabel(row_frame, text=range_str, font=FONT_BODY_MEDIUM, text_color=COLOR_TEXT_SUB, width=200, anchor="w").pack(side="left")
               ctk.CTkLabel(row_frame, text=f"{count:,}", font=FONT_BODY_MEDIUM, text_color=COLOR_TEXT_SUB, width=150, anchor="w").pack(side="left")
 
@@ -1927,11 +1927,11 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if not self._is_valid_email(entity) and not self._is_valid_url(entity):
           messagebox.showerror("Validation Error", f"Row {idx+2}: Entity '{entity}' is not a valid UPN/Email ID or Site Collection URL.")
           raise ValueError(f"Invalid Email ID / Site Collection Url at row {idx+2}")
-        
+
         if self._is_valid_email(entity) and not include_personal:
           messagebox.showerror("Validation Error", f"Row {idx+2}: Entity '{entity}' is a UPN/Email ID. Please enable Include Personal Sites in the config.")
           raise ValueError(f"Unexpected Email ID at row {idx+2}")
-        
+
         if self._is_valid_url(entity) and not include_team:
           messagebox.showerror("Validation Error", f"Row {idx+2}: Entity '{entity}' is a Site Collection URL. Please enable Include Sharepoint Sites in the config.")
           raise ValueError(f"Unexpected Site Collection URL at row {idx+2}")
@@ -1939,15 +1939,15 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
   def export_current_report(self):
     if not hasattr(self, "last_scan_data"):
       return
-    
+
     data = self.last_scan_data
-    
+
     # Exclude complex structures for summary
     summary_data = {k: v for k, v in data.items() if k not in [
-        "driveMetrics", 
-        "licenseMetrics", 
-        "siteMetrics", 
-        "tenantLevelFileSizeDistribution", 
+        "driveMetrics",
+        "licenseMetrics",
+        "siteMetrics",
+        "tenantLevelFileSizeDistribution",
         "tenantLevelLargeResources",
         "maxFolderDepth",
         "maxSubsiteDepth",
@@ -1958,23 +1958,23 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         "df"
       ]
     }
-    
+
     from tkinter import filedialog
     from datetime import datetime
     import csv
     import json
-    
+
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     f = filedialog.asksaveasfilename(
         initialfile=f"migration_report_{ts}.csv", defaultextension=".csv"
     )
-    
+
     if not f:
       return
-        
+
     with open(f, "w", newline="", encoding="utf-8") as csvfile:
       writer = csv_utils.SafeCsvWriter(csv.writer(csvfile))
-      
+
       # Section 1: Summary Metrics
       writer.writerow(["Summary Metrics", "Value"])
       include_recycle = getattr(self, "val_include_recycle_bin_contents", False)
@@ -1987,7 +1987,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       if note_parts:
           note_text = f"Note: {' and '.join(note_parts)} are accounted for in Corpus Size calculations but will not be migrated."
           writer.writerow([note_text])
-      
+
       total_corpus_size = sum([entry.get('totalSize', 0) for entry in data.get('siteMetrics', {}).values()])
       summary_rows = [
           ("Total Corpus Size", self.format_size(total_corpus_size)),
@@ -2024,7 +2024,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
               ("Total Encrypted File Size", self.format_size(total_encrypted_size)),
               ("Total Encrypted File Count", total_encrypted_count),
           ])
-      
+
       is_shallow_export = bool(data.get("isShallowScan"))
       summary_rows.extend([
           ("Site Collection Count", data.get("siteCount", 0)),
@@ -2061,21 +2061,21 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             "Scan Provenance",
             f"{provenance.SCAN_MODE_PREFILLED_CSV_BYPASS} - {watermark_text}",
         ))
-      
+
       for label, val in summary_rows:
           writer.writerow([label, val])
-      
+
       writer.writerow([]) # Blank line separator
-      
+
       # Section 2: License Metrics
       license_data = data.get("licenseMetrics", {})
       writer.writerow(["Total License Count", license_data.get("totalAllotedUnits", {}).get("User", 0) + license_data.get("totalAllotedUnits", {}).get("Company", 0)])
       license_note = get_license_fallback_banner_text(data)
       if license_note:
         writer.writerow([license_note.replace("⚠️ ", "Note: ", 1)])
-      
+
       writer.writerow([]) # Blank line separator
-      
+
       # Section 3: File Size Distribution
       if not data.get("isShallowScan"):
         writer.writerow(["File Size Distribution", ""])
@@ -2087,9 +2087,9 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
           range_str = format_range(range_vals[0], range_vals[1])
           count = bucket.get("count", 0)
           writer.writerow([range_str, count])
-          
+
         writer.writerow([]) # Blank line separator
-      
+
       # Section 4: Large Resources
       if len(data.get("tenantLevelLargeResources", [])) > 0:
         weights = {
@@ -2107,7 +2107,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             self._get_display_name(res.get("Id", res.get("id", ""))),
             res.get("subTreeCount", 0)
         ])
-        
+
         writer.writerow([]) # Blank line separator
 
       if len(data.get("siteMetrics", {}).items()) > 0:
@@ -2150,14 +2150,14 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             raise Exception(f"Invalid Site Type found for site {key}")
 
         df = data.get("df")
-        
+
         site_metric_arr = [personal_site_metrics, team_site_metrics]
         headers_arr = ["Personal (OneDrive) Sites", "SharePoint Sites"]
 
         for idx in range(0, len(site_metric_arr)):
           if len(site_metric_arr[idx]) == 0:
             continue
-            
+
           writer.writerow([headers_arr[idx]])
           curr_site_metrics = site_metric_arr[idx]
 
@@ -2175,7 +2175,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             )
             if "siteIdToMail" not in data:
               row = [
-                  self._get_display_name(site_id), 
+                  self._get_display_name(site_id),
                   s_data.get("subsiteCount", 0),
                   *site_dl_vals,
                   s_data.get("listCount", 0),
@@ -2194,7 +2194,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
                 ])
             else:
               row = [
-                self._get_display_name(site_id), 
+                self._get_display_name(site_id),
                 data.get("siteIdToMail", {}).get(site_id, ""),
                 s_data.get("subsiteCount", 0),
                 *site_dl_vals,
@@ -2234,7 +2234,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
             if self.show_eta:
               row.append(batch_name)
             writer.writerow(row)
-          
+
           writer.writerow([]) # Blank line separator
 
   def _get_scan_configuration(self):
@@ -2249,7 +2249,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     config.shallow_scan = getattr(self, "val_shallow_scan", False)
     return config
 
-  def start_scan(self):    
+  def start_scan(self):
     if not self.include_personal_sites.get() and not self.include_team_sites.get():
       messagebox.showerror("Validation Error", "At least one site type (Personal (OneDrive) or SharePoint) must be selected!")
       return
@@ -2273,7 +2273,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
 
     # ETA to be shown for all combinations now
     self.show_eta = os.environ.get("SHOW_ETA", "true").lower() == "true"
-    
+
     if self.user_source.get() == "csv":
       self._validate_csv()
 
@@ -2328,7 +2328,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
         if not should_continue:
             return
         encrypted_scan_consented = True
-      
+
     disclaimer_text = (
         "The estimations provided by this tool are calculated projections"
         " intended for preliminary planning only. Actual migration timelines"
@@ -2370,7 +2370,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
     self.spinner_indices = {}
     for w in self.scan_container.winfo_children():
       w.destroy()
-      
+
     self.prog_widgets = {}
 
     self.create_progress_row(self.scan_container, "sites", "Site Discovery", mode="determinate")
@@ -2382,7 +2382,7 @@ class FileMigrationEstimatorTool(MigrationEstimatorTool):
       plan_text = "Generating Migration Plan"
     else:
       plan_text = "Generating Estimation Report"
-      
+
     self.create_progress_row(self.scan_container, "plan_generation", plan_text, mode="determinate")
 
     self.show_progress_view()
@@ -2405,6 +2405,6 @@ if __name__ == "__main__":
     windll.shcore.SetProcessDpiAwareness(1)
   except Exception:
     pass
-  
+
   app = FileMigrationEstimatorTool()
   app.mainloop()

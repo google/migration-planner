@@ -2174,4 +2174,3 @@ class ChatMigrationEstimatorTool(ui_utils.LogControlsMixin, ctk.CTk):
           "Critical integration trap within Chat phase",
           (type(e), e, e.__traceback__),
       )
-

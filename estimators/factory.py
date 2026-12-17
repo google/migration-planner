@@ -42,7 +42,7 @@ class EstimatorFactory:
     self.child_folder_url_invoker = None
     self.cert_token_manager = None
     self.shallow_files_estimator = None
-  
+
   def isEmpty(self, data):
     return data is None or len(data) == 0
 
@@ -58,7 +58,7 @@ class EstimatorFactory:
         self.config.retries,
         self.config.backoff,
       )
-    
+
     return self.manager
 
   def get_cert_token_manager(self):
@@ -97,7 +97,7 @@ class EstimatorFactory:
       )
 
     return self.url_invoker
-  
+
   def get_child_folder_url_invoker(self, hard_reset=False):
     if self.child_folder_url_invoker is None or hard_reset:
       if self.one_token_per_app_manager is None:
@@ -116,7 +116,7 @@ class EstimatorFactory:
 
       if not os.path.exists(data_path):
         raise FileNotFoundError(f"Test data not found at {data_path}. Please run data_state_creator.py first.")
-          
+
       with open(data_path, "r") as f:
         test_data = json.load(f)
 
@@ -164,7 +164,7 @@ class EstimatorFactory:
     if self.in_place_archive_estimator is None or hard_reset:
       if self.in_place_archive_estimator is not None:
         self.in_place_archive_estimator.shutdown()
-      
+
       # Only initialize url invokers and token managers when we need to do full scan.
       if not use_for_eta_calc:
         url_invoker = self.get_url_invoker()
@@ -216,7 +216,7 @@ class EstimatorFactory:
     if self.files_estimator is None or hard_reset:
       if self.files_estimator is not None:
         self.files_estimator.shutdown()
-      
+
       if not use_mocks:
         url_invoker = self.get_url_invoker()
       else:
@@ -229,8 +229,8 @@ class EstimatorFactory:
         progress_update_callback=progress_update_callback
       )
       self.files_estimator.set_id_to_display_name_map(self.id_to_display_name)
-    
-    return self.files_estimator 
+
+    return self.files_estimator
 
   def get_shallow_files_estimator(self, progress_update_callback=lambda x: None, hard_reset=False):
     if self.shallow_files_estimator is None or hard_reset:

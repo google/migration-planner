@@ -371,11 +371,12 @@ class TokenManager:
 
   def __exit__(
       self,
-      _exc_type: type[BaseException] | None,  # pylint: disable=invalid-name
-      _exception: BaseException | None,  # pylint: disable=invalid-name
-      _traceback: types.TracebackType | None,  # pylint: disable=invalid-name
+      exc_type: type[BaseException] | None,
+      exc_val: BaseException | None,
+      exc_tb: types.TracebackType | None,
   ) -> None:
     """Automatic resource cleanup handler."""
+    del exc_type, exc_val, exc_tb
     self.close()
 
   def _authority_host(self) -> str:

@@ -21,7 +21,7 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
     def setUp(self):
         self.mock_url_invoker = MagicMock(spec=UrlInvoker)
-        
+
         self.config = ScanConfig(
             tenant_id="test-tenant",
             client_ids=["test-client"],
@@ -42,7 +42,7 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
             backoff=1,
             eta_max_users=5
         )
-        
+
         self.stop_event = threading.Event()
 
         # EOInPlaceArchiveEstimator authenticates its auxiliary TokenManager inside
@@ -98,9 +98,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1", "user2"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 10, "user2": 20})
         self.assertEqual(len(failures), 0)
 
@@ -125,9 +125,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.FAILURE_STATUS_CODE_ERROR)
@@ -149,9 +149,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 0)
 
@@ -163,9 +163,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.NOT_FOUND)
@@ -179,9 +179,9 @@ class TestEOInPlaceArchiveEstimator(unittest.TestCase):
 
         data = {"user_ids": ["user1"]}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"user1": 0})
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["type"], FailureType.NOT_FOUND)

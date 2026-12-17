@@ -16,16 +16,16 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import importlib
 import ipaddress
 import os
 import re
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from util import identifiers
 import requests
 from requests.adapters import HTTPAdapter
-
-from util import identifiers
 
 CLOUD_ENVIRONMENT_ENV_VAR: str = "MIGRATION_PLANNER_CLOUD_ENVIRONMENT"
 DEFAULT_HTTP_TIMEOUT: tuple[int, int] = (10, 30)
@@ -100,13 +100,17 @@ def get_cloud_host_policy(
     return cloud
 
   try:
-    from util import cloud_environment  # pylint: disable=g-import-not-at-top
+    cloud_environment = importlib.import_module(
+        "util.cloud_environment"
+    )
 
     profile = cloud_environment.get_cloud_profile(cloud=cloud, env=env)
     login_host = _extract_host_from_base_url(profile.login_host)
     graph_host = _extract_host_from_base_url(profile.graph_root)
     is_gov = graph_host.endswith(".us") or login_host.endswith(".us")
-    default_policy = _CLOUD_HOST_POLICIES["gcc_high" if is_gov else "commercial"]
+    default_policy = _CLOUD_HOST_POLICIES[
+        "gcc_high" if is_gov else "commercial"
+    ]
     sharepoint_suffix = getattr(
         profile, "sharepoint_suffix", default_policy.sharepoint_suffix
     )
@@ -210,7 +214,15 @@ def _parse_https_url(url: object) -> tuple[str, str, str]:
 
 
 def _matches_domain_suffix(hostname: str, suffix: str) -> bool:
-  """Returns True when hostname is a strict subdomain of suffix (e.g. .sharepoint.com)."""
+  """Returns True when hostname is a strict subdomain of suffix.
+
+  Args:
+    hostname: Lowercase DNS hostname to validate.
+    suffix: Allowed domain suffix (for example, `.sharepoint.com`).
+
+  Returns:
+    True when hostname is a strict DNS-label subdomain under suffix.
+  """
   if not suffix.startswith("."):
     suffix = f".{suffix}"
   if not hostname.endswith(suffix) or len(hostname) <= len(suffix):
@@ -271,7 +283,9 @@ def validate_sharepoint_domain(
   if (
       not candidate
       or any(ch in candidate for ch in ("/", "?", "#", "@", ":", "\\"))
-      or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate)
+      or any(
+          ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate
+      )
   ):
     raise ValueError("SharePoint domain must be a bare hostname.")
   hostname = _validate_hostname_syntax(candidate)
@@ -442,9 +456,9 @@ class AllowlistedHTTPAdapter(HTTPAdapter):
   ) -> requests.Response:
     effective_timeout = self.default_timeout if timeout is None else timeout
     url = request.url or ""
-    if getattr(request, _REPORT_REDIRECT_ATTR, False) and not _has_authorization_header(
-        request.headers
-    ):
+    if getattr(
+        request, _REPORT_REDIRECT_ATTR, False
+    ) and not _has_authorization_header(request.headers):
       validate_report_download_url(url, policy=self.cloud_host_policy)
     else:
       validate_transport_url(url, policy=self.cloud_host_policy)
@@ -496,9 +510,9 @@ class AllowlistedSession(requests.Session):
     if kwargs.get("timeout") is None:
       kwargs["timeout"] = self.default_timeout
     url = request.url or ""
-    if getattr(request, _REPORT_REDIRECT_ATTR, False) and not _has_authorization_header(
-        request.headers
-    ):
+    if getattr(
+        request, _REPORT_REDIRECT_ATTR, False
+    ) and not _has_authorization_header(request.headers):
       validate_report_download_url(url, policy=self.cloud_host_policy)
     else:
       validate_transport_url(url, policy=self.cloud_host_policy)
@@ -574,7 +588,7 @@ def create_aiohttp_host_trace_config(
     cloud: object = None,
 ) -> Any:
   """Creates an aiohttp.TraceConfig enforcing the single-cloud host allowlist."""
-  import aiohttp  # pylint: disable=g-import-not-at-top
+  aiohttp = importlib.import_module("aiohttp")
 
   resolved_policy = _resolve_policy(cloud=cloud, policy=policy)
   trace_config = aiohttp.TraceConfig()
@@ -583,9 +597,10 @@ def create_aiohttp_host_trace_config(
       _session: Any, _trace_config_ctx: Any, params: Any
   ) -> None:
     url_obj = params.url
-    if getattr(url_obj, "user", None) is not None or getattr(
-        url_obj, "password", None
-    ) is not None:
+    if (
+        getattr(url_obj, "user", None) is not None
+        or getattr(url_obj, "password", None) is not None
+    ):
       raise DisallowedHostError("URL must not contain embedded credentials.")
     validate_transport_url(str(url_obj), policy=resolved_policy)
 

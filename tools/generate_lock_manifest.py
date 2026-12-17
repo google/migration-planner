@@ -22,7 +22,8 @@ versions so `util/dependency_guard.py` can perform fast stdlib-only drift checks
 at startup.
 
 Usage:
-  python3 tools/generate_lock_manifest.py           # Write requirements.manifest.json
+  python3 tools/generate_lock_manifest.py           # Write
+  requirements.manifest.json
   python3 tools/generate_lock_manifest.py --check   # Fail if manifest is stale
 """
 
@@ -149,14 +150,18 @@ def parse_lockfile(lock_text: str) -> list[dict[str, Any]]:
     hash_tokens = [f"--hash={p.strip()}" for p in parts[1:]]
 
     if not hash_tokens:
-      raise ValueError(f"Lockfile entry is missing --hash=sha256: {spec_part!r}")
+      raise ValueError(
+          f"Lockfile entry is missing --hash=sha256: {spec_part!r}"
+      )
     for token in hash_tokens:
       if not _HASH_PATTERN.match(token):
         raise ValueError(f"Invalid hash token in lockfile: {token!r}")
 
     match = _PIN_PATTERN.match(spec_part)
     if not match:
-      raise ValueError(f"Lockfile entry is not an exact 'pkg==version' pin: {spec_part!r}")
+      raise ValueError(
+          f"Lockfile entry is not an exact 'pkg==version' pin: {spec_part!r}"
+      )
 
     pkg_name = normalize_package_name(match.group("name"))
     version = match.group("version")
@@ -188,7 +193,9 @@ def parse_lockfile(lock_text: str) -> list[dict[str, Any]]:
   return pins
 
 
-def _make_marker_env(sys_platform: str, py_minor: str, patch: int) -> dict[str, str]:
+def _make_marker_env(
+    sys_platform: str, py_minor: str, patch: int
+) -> dict[str, str]:
   base = SUPPORTED_PLATFORMS[sys_platform]
   return {
       **base,
@@ -257,7 +264,10 @@ def serialize_manifest(manifest: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
   repo_root = Path(__file__).resolve().parent.parent
   parser = argparse.ArgumentParser(
-      description="Generate or verify requirements.manifest.json from requirements.lock."
+      description=(
+          "Generate or verify requirements.manifest.json from"
+          " requirements.lock."
+      )
   )
   parser.add_argument(
       "--lockfile",
@@ -274,7 +284,10 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument(
       "--check",
       action="store_true",
-      help="Verify that the existing manifest matches the lockfile without modifying it.",
+      help=(
+          "Verify that the existing manifest matches the lockfile without"
+          " modifying it."
+      ),
   )
   args = parser.parse_args(argv)
 
@@ -288,12 +301,15 @@ def main(argv: list[str] | None = None) -> int:
     existing = args.output.read_text(encoding="utf-8").replace("\r\n", "\n")
     if existing != rendered:
       print(
-          f"Manifest out of date: {args.output} does not match {args.lockfile}. "
-          "Re-run: python3 tools/generate_lock_manifest.py",
+          f"Manifest out of date: {args.output} does not match {args.lockfile}."
+          " Re-run: python3 tools/generate_lock_manifest.py",
           file=sys.stderr,
       )
       return 1
-    print(f"OK: {args.output.name} matches {args.lockfile.name} ({len(manifest['environments'])} environments).")
+    print(
+        f"OK: {args.output.name} matches {args.lockfile.name}"
+        f" ({len(manifest['environments'])} environments)."
+    )
     return 0
 
   args.output.write_bytes(rendered.encode("utf-8"))

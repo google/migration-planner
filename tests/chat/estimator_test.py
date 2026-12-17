@@ -67,7 +67,7 @@ class TestChatEstimator(unittest.TestCase):
     for batch in batches:
       if batch.get("users", 0) > 0 and batch.get("total_teams", 0) > 0:
         combined_has_both = True
-      
+
       # Verify list contents
       self.assertIn("team_ids", batch)
       self.assertIn("user_ids", batch)

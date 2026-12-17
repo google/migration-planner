@@ -1,0 +1,57 @@
+# Automatically closes external pull requests because this repository is read-only.
+# Allows same-repo release/* branches created by the release bot and maintainer PRs.
+
+name: Close external PRs
+
+on:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] never checks out or runs PR code
+    types: [opened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  close-external-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close external PRs with guidance
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const repoFullName = `${context.repo.owner}/${context.repo.repo}`;
+            const isSameRepo = pr.head.repo && pr.head.repo.full_name === repoFullName;
+            const isReleaseBranch = isSameRepo && pr.head.ref.startsWith('release/');
+            const allowedAuthors = new Set([
+              'copybara-service[bot]',
+              'google-oss-bot',
+              'vjvishjn',
+              'NityamPareek',
+              'embiway',
+              'saptarshidutta-oss',
+            ]);
+            const author = pr.user ? pr.user.login : '';
+
+            if (isReleaseBranch || (isSameRepo && allowedAuthors.has(author))) {
+              core.info(`Allowing internal/release PR #${pr.number} from ${pr.head.ref} (${author}).`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              body: [
+                'Thank you for your interest in **Migration Planner**!',
+                '',
+                'This repository is a read-only mirror, so external pull requests cannot be accepted directly here.',
+                'If you have a bug report, security finding, or feature request, please open an issue in this repository and the maintainers will triage it upstream.',
+              ].join('\n'),
+            });
+
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              state: 'closed',
+            });

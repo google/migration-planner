@@ -896,7 +896,7 @@ class MigrationScanner:
             items_list = response.get("body", {}).get("value", [])
             # Pagination capture for heavy collections.
             next_link = response.get("body", {}).get("@odata.nextLink")
-            while next_link and not stop.is_set():  # type: ignore
+            while next_link and not (stop and stop.is_set()):
               headers = {"Authorization": f"Bearer {token_data['token']}"}
               next_response = self.client.get_with_retry(
                   token_manager.get_session(),
