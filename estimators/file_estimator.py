@@ -1,4 +1,5 @@
 from concurrent.futures import Future, ThreadPoolExecutor
+import dataclasses
 from datetime import timedelta
 import functools
 import threading
@@ -26,36 +27,28 @@ GRAPH_BETA_URL = "https://graph.microsoft.com/beta"
 MAX_PROBE_BYTES = 10240  # Hard 10 KB cap for in-memory RMS/MIP header inspection
 PROBE_CHUNK_SIZE = 4096
 
+
+@dataclasses.dataclass(slots=True, eq=False, repr=False, match_args=False)
 class FolderNode:
-    __slots__ = (
-        'id', 'parent_id', 'drive_id', 'name', 'web_url',
-        'direct_file_count', 'direct_file_size', 'direct_shortcut_count',
-        'sub_tree_count', 'max_depth'
-    )
-    def __init__(
-        self,
-        id: str,
-        parent_id: Optional[str] = None,
-        drive_id: str = "",
-        name: str = "",
-        web_url: str = ""
-    ):
-        self.id = id
-        self.parent_id = parent_id
-        self.drive_id = drive_id
-        self.name = name
-        self.web_url = web_url
-        self.direct_file_count = 0
-        self.direct_file_size = 0
-        self.direct_shortcut_count = 0
-        self.sub_tree_count = 0
-        self.max_depth = 0
+  """Per-folder counters; slotted because a scan can track millions of them."""
+
+  id: str
+  parent_id: Optional[str] = None
+  drive_id: str = ""
+  name: str = ""
+  web_url: str = ""
+  direct_file_count: int = dataclasses.field(default=0, init=False)
+  direct_file_size: int = dataclasses.field(default=0, init=False)
+  direct_shortcut_count: int = dataclasses.field(default=0, init=False)
+  sub_tree_count: int = dataclasses.field(default=0, init=False)
+  max_depth: int = dataclasses.field(default=0, init=False)
+
 
 class FileEstimator(Estimator):
     def __init__(self,
-        config: ScanConfig, 
-        url_invoker: UrlInvoker, 
-        logger: Optional[Callable[[str], None]] = None, 
+        config: ScanConfig,
+        url_invoker: UrlInvoker,
+        logger: Optional[Callable[[str], None]] = None,
         stop_event: Optional[threading.Event] = None,
         progress_update_callback: Optional[Callable[[int], None]] = None
     ):
@@ -80,7 +73,7 @@ class FileEstimator(Estimator):
     def is_hard_stop_requested(self):
         if self.stop_event is None:
             return False
-        
+
         return self.stop_event.is_set()
 
     def calculate_resource_count(self, data: Dict[str, Any], failures: List[Dict[str, str]]) -> Dict[str, int]:
@@ -102,18 +95,18 @@ class FileEstimator(Estimator):
         average_unencrypted_file_size = unencrypted_corpus_size / unencrypted_resource_count if unencrypted_resource_count > 0 else 0
         max_qps_from_unencrypted_file_size = data.get("FILES_GLOBAL_CORPUS_SIZE_LIMIT") / average_unencrypted_file_size if average_unencrypted_file_size > 0 else data.get("FILES_GLOBAL_CORPUS_SIZE_LIMIT")
         max_qps_from_license_counts = data.get("FILES_GLOBAL_COUNT_LIMIT")
-        
+
         qps_unencrypted = min(max_qps_from_license_counts, max_qps_from_unencrypted_file_size)
         time_unencrypted = unencrypted_resource_count / qps_unencrypted if qps_unencrypted > 0 else 0
 
         # Encrypted calculation
         average_encrypted_file_size = encrypted_corpus_size / encrypted_resource_count if encrypted_resource_count > 0 else 0
-        
+
         encrypted_corpus_limit = data.get("FILES_GLOBAL_CORPUS_SIZE_LIMIT") * ENCRYPTED_FILE_ETA_MULTIPLIER
         encrypted_count_limit = data.get("FILES_GLOBAL_COUNT_LIMIT") * ENCRYPTED_FILE_ETA_MULTIPLIER
-        
+
         max_qps_from_encrypted_file_size = encrypted_corpus_limit / average_encrypted_file_size if average_encrypted_file_size > 0 else encrypted_corpus_limit
-        
+
         qps_encrypted = min(encrypted_count_limit, max_qps_from_encrypted_file_size)
         time_encrypted = encrypted_resource_count / qps_encrypted if qps_encrypted > 0 else 0
 
@@ -121,14 +114,14 @@ class FileEstimator(Estimator):
         return time_in_seconds / 3600
 
     def calculate_resource_metrics(
-        self, 
-        data: Dict[str, Any], 
+        self,
+        data: Dict[str, Any],
         failures: List[Dict[str, str]]
     ) -> Dict[str, Any]:
         try:
             if failures is None:
                 failures = []
-            
+
             if self.logger is None:
                 self.logger = lambda x: None
             self.global_folder_count = 0
@@ -138,16 +131,16 @@ class FileEstimator(Estimator):
             self.global_folder_exceeding_depth_limit = 0
             self.global_file_exceeding_depth_limit = 0
             self.global_skipped_folders_count = 0
-            
+
             self.drive_id_to_version_size = {}
             self.drive_id_to_version_count = {}
             self.drive_id_to_encrypted_file_size = {}
             self.drive_id_to_encrypted_file_count = {}
-            
+
             drives = []
             subsite_to_drives = {}          # used to calculate effective max Depth
             subsite_to_top_level_site = {}
-            metrics = { 
+            metrics = {
                 "driveMetrics": {},
                 "siteMetrics": {},
                 "personalSiteCount": 0,
@@ -211,7 +204,7 @@ class FileEstimator(Estimator):
 
             # Calculate metrics for all drives
             drive_metrics = {}
-            
+
             batch_size = max(1, self.config.concurrency // 10)
             total_drives = len(drives)
             processed = 0
@@ -230,8 +223,8 @@ class FileEstimator(Estimator):
                 batch_parent_refs = {}
                 try:
                     batch_adj_list, batch_parent_refs, batch_folder_nodes, batch_total_size, batch_buckets = self._create_in_memory_tree(
-                        batch_drive_ids, 
-                        drive_discovery_progress_metrics, 
+                        batch_drive_ids,
+                        drive_discovery_progress_metrics,
                         failures,
                         cumulative_completed_drives,
                         total_drives
@@ -282,7 +275,7 @@ class FileEstimator(Estimator):
                     prog = processed / total_drives if total_drives > 0 else 0
                     for drive in batch:
                         total_resource_count += len(batch_parent_refs.get(drive["id"], {})) + 1
-                        
+
                     self.progress_update_callback(
                         "scan_progress",
                         source="drive_parsing",
@@ -308,20 +301,20 @@ class FileEstimator(Estimator):
             self.progress_update_callback("phase_status", source="plan_generation", status="running")
             metrics["driveMetrics"] = drive_metrics
             self._update_tenant_metrics_from_drive_metrics(metrics, subsite_to_drives, subsite_to_top_level_site, global_drive_id_to_total_size)
-            
+
             # Filter out subsites (siteLevel > 0) to only keep root site collections
             metrics["siteMetrics"] = {
-                site_id: s_data 
-                for site_id, s_data in metrics["siteMetrics"].items() 
+                site_id: s_data
+                for site_id, s_data in metrics["siteMetrics"].items()
                 if s_data.get("siteLevel", 0) == 0
             }
-            
+
             # Generate AMR map if enabled
             if self.config.generate_folder_amr_map:
                 self.progress_update_callback("phase_status", source="amr_map_generation", status="running")
                 metrics["folderAmrBatchSplit"] = self._generate_amr_map(
-                    metrics, 
-                    subsite_to_drives, 
+                    metrics,
+                    subsite_to_drives,
                     subsite_to_top_level_site
                 )
                 self.progress_update_callback("phase_status", source="amr_map_generation", status="complete")
@@ -342,7 +335,7 @@ class FileEstimator(Estimator):
 
             metrics["siteClassification"] = {siteId: "personal" if self._is_subsite_personal(siteId) else "teams" for siteId in metrics["siteMetrics"].keys()}
             return metrics
-            
+
         except Exception as e:
             if self.logger:
                 self.logger(f"Error in calculate_resource_metrics: {e}")
@@ -352,10 +345,10 @@ class FileEstimator(Estimator):
                 "message": f"Exception in calculate_resource_metrics: {str(e)}"
             })
             return {}
-    
+
 
     def _configure_executor_from_license_counts(self, license_metrics: Dict[str, Any]):
-        total_license_count = license_metrics.get("totalAllotedUnits", {}).get("User", 0) 
+        total_license_count = license_metrics.get("totalAllotedUnits", {}).get("User", 0)
         total_license_count += license_metrics.get("totalAllotedUnits", {}).get("Company", 0)
 
         # Source: https://learn.microsoft.com/en-us/sharepoint/dev/general-development/how-to-avoid-getting-throttled-or-blocked-in-sharepoint-online
@@ -370,7 +363,7 @@ class FileEstimator(Estimator):
             self.executor = ThreadPoolExecutor(max_workers=4)
         else:
             self.executor = ThreadPoolExecutor(max_workers=5)
-        
+
     def _is_subsite_personal(self, site_id: str) -> bool:
         return self.site_to_metadata.get(site_id, {}).get("isPersonalSite", False)
 
@@ -406,14 +399,14 @@ class FileEstimator(Estimator):
             top_level_sites = self._get_top_level_sites(metrics, site_discovery_progress_metrics, failures)
         else:
             top_level_sites = []
-            
+
             if has_emails:
                 mail_to_top_level_site = self._get_sites_for_users(data["emailIds"], site_discovery_progress_metrics)
                 for mail, site_id in mail_to_top_level_site.items():
                     top_level_sites.append(site_id)
                     self.site_to_metadata[site_id] = {"isPersonalSite": True}
                     metrics["personalSiteCount"] += 1
-                
+
                 site_id_to_mail = {site_id: mail for mail, site_id in mail_to_top_level_site.items()}
                 metrics["siteIdToMail"] = site_id_to_mail
 
@@ -423,15 +416,15 @@ class FileEstimator(Estimator):
                     top_level_sites.append(site_id)
                     self.site_to_metadata[site_id] = {"isPersonalSite": False}
                     metrics["teamSiteCount"] += 1
-                
+
                 site_id_to_url = {site_id: url for url, site_id in url_to_site_id.items()}
-                
+
             top_level_sites = list(set(top_level_sites))
-            
+
         metrics["siteCount"] = len(top_level_sites)
         all_sites = [{"siteId": site_id, "siteLevel": 0} for site_id in top_level_sites]
         self._get_subsites_in_site(top_level_sites, all_sites, subsite_to_top_level_site, site_discovery_progress_metrics, failures, metrics, 1)
-        
+
         if not has_emails and not has_urls:
             metrics["personalSiteCount"] = site_discovery_progress_metrics.get("personalSiteCount", 0)
             metrics["teamSiteCount"] = site_discovery_progress_metrics.get("teamSiteCount", 0)
@@ -440,18 +433,18 @@ class FileEstimator(Estimator):
             metrics["siteMetrics"][site_detail["siteId"]] = {
                 "siteLevel": site_detail["siteLevel"]
             }
-            
+
         all_site_ids = [site["siteId"] for site in all_sites]
         self._append_tenant_level_metrics(all_site_ids, metrics, drives, subsite_to_drives, site_discovery_progress_metrics, failures)
 
         self.progress_update_callback(
-            "site_discovery", 
-            status="Done", 
-            count=site_discovery_progress_metrics.get("siteCount", 0), 
+            "site_discovery",
+            status="Done",
+            count=site_discovery_progress_metrics.get("siteCount", 0),
             personalSiteCount=site_discovery_progress_metrics.get("personalSiteCount", 0),
             teamSiteCount=site_discovery_progress_metrics.get("teamSiteCount", 0),
-            driveCount=site_discovery_progress_metrics.get("driveCount", 0), 
-            listCount=site_discovery_progress_metrics.get("listCount", 0), 
+            driveCount=site_discovery_progress_metrics.get("driveCount", 0),
+            listCount=site_discovery_progress_metrics.get("listCount", 0),
             licenseCount=site_discovery_progress_metrics.get("licenseCount", 0),
             recycleBinItemCount=site_discovery_progress_metrics.get("recycleBinItemCount", 0)
         )
@@ -524,7 +517,7 @@ class FileEstimator(Estimator):
             metrics["fileCount"] += drive_metric.get("fileCount", 0)
             metrics["folderCountExceedingDepthLimit"] += drive_metric.get("folderCountExceedingDepthLimit", 0)
             metrics["fileCountExceedingDepthLimit"] += drive_metric.get("fileCountExceedingDepthLimit", 0)
-        
+
         self._aggregate_site_structural_counts(metrics, subsite_to_drives, subsite_to_top_level_site)
 
         for subsite_id, drive_ids in subsite_to_drives.items():
@@ -534,14 +527,14 @@ class FileEstimator(Estimator):
             for drive_id in drive_ids:
                 if drive_id in metrics["driveMetrics"]:
                     drive_metric = metrics["driveMetrics"][drive_id]
-                    
+
                     subsite_item_count += drive_metric.get("fileCount", 0) + drive_metric.get("folderCount", 0) + drive_metric.get("shortcutCount", 0)
-                    
+
                     # Large Resources
                     metrics["siteMetrics"][top_level_site]["largeResourceCount"] = metrics["siteMetrics"].get(top_level_site, {}).get("largeResourceCount", 0) + len(drive_metric.get("largeResources", []))
                     drive_item_count = drive_metric.get("fileCount", 0) + drive_metric.get("folderCount", 0) + drive_metric.get("shortcutCount", 0)
                     if drive_item_count > self.config.large_resource_count_limit:
-                        metrics["siteMetrics"][top_level_site]["largeResourceCount"] += 1    
+                        metrics["siteMetrics"][top_level_site]["largeResourceCount"] += 1
                         metrics["tenantLevelLargeResources"].append(
                             {
                                 "type": ResourceType.DL.value,
@@ -551,7 +544,7 @@ class FileEstimator(Estimator):
                                 "Limit": self.config.large_resource_count_limit
                             }
                         )
-                    
+
                     metrics["siteMetrics"][top_level_site]["folderCount"] =  metrics["siteMetrics"].get(top_level_site, {}).get("folderCount", 0) + drive_metric.get("folderCount", 0)
                     metrics["siteMetrics"][top_level_site]["fileCount"] =  metrics["siteMetrics"].get(top_level_site, {}).get("fileCount", 0) + drive_metric.get("fileCount", 0)
                     metrics["siteMetrics"][top_level_site]["shortcutCount"] =  metrics["siteMetrics"].get(top_level_site, {}).get("shortcutCount", 0) + drive_metric.get("shortcutCount", 0)
@@ -564,7 +557,7 @@ class FileEstimator(Estimator):
                         metrics["siteMetrics"][top_level_site]["encryptedFileCount"] = metrics["siteMetrics"].get(top_level_site, {}).get("encryptedFileCount", 0) + self.drive_id_to_encrypted_file_count.get(drive_id, 0)
                     metrics["siteMetrics"][top_level_site]["folderCountExceedingDepthLimit"] =  metrics["siteMetrics"].get(top_level_site, {}).get("folderCountExceedingDepthLimit", 0) + drive_metric.get("folderCountExceedingDepthLimit", 0)
                     metrics["siteMetrics"][top_level_site]["fileCountExceedingDepthLimit"] =  metrics["siteMetrics"].get(top_level_site, {}).get("fileCountExceedingDepthLimit", 0) + drive_metric.get("fileCountExceedingDepthLimit", 0)
-                
+
             # Check if this subsite is a Large Resource
             if subsite_item_count > self.config.large_resource_count_limit and subsite_id != top_level_site:
                 metrics["siteMetrics"][top_level_site]["largeResourceCount"] = metrics["siteMetrics"][top_level_site].get("largeResourceCount", 0) + 1
@@ -576,7 +569,7 @@ class FileEstimator(Estimator):
                         "parent": top_level_site,
                         "Limit": self.config.large_resource_count_limit
                     }
-                )            
+                )
 
         for site_id, metric in metrics["siteMetrics"].items():
             site_item_count = metric.get("folderCount", 0) + metric.get("fileCount", 0) + metric.get("shortcutCount", 0)
@@ -591,7 +584,7 @@ class FileEstimator(Estimator):
                     }
                 )
                 metrics["siteMetrics"][site_id]["largeResourceCount"] = metric.get("largeResourceCount", 0) + 1
-                    
+
         for siteId in subsite_to_drives.keys():
             top_level_site = subsite_to_top_level_site.get(siteId, siteId)
             if top_level_site != siteId:
@@ -605,7 +598,7 @@ class FileEstimator(Estimator):
                 "sizeRange": size_range,
                 "count": 0
             })
-        
+
         self.progress_update_callback(
             "scan_progress",
             source="plan_generation",
@@ -626,9 +619,9 @@ class FileEstimator(Estimator):
                 curr_dict = large_resource
                 curr_dict["parent"] = drive_id
                 metrics["tenantLevelLargeResources"].append(curr_dict)
-        
+
         metrics["tenantLevelLargeResourceCount"] = len(metrics["tenantLevelLargeResources"])
-        
+
         self.progress_update_callback(
             "scan_progress",
             source="plan_generation",
@@ -718,7 +711,7 @@ class FileEstimator(Estimator):
 
             while pending_next_items and not self.is_hard_stop_requested():
                 batches = create_batches("{url}", pending_next_items, self.config.parallel_batches, True)
-                
+
                 next_futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
@@ -726,16 +719,16 @@ class FileEstimator(Estimator):
                     next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
-                    
+
                 future_to_batch_id = {future: bid for bid, future in next_futures_map.items()}
                 new_pending_next_items = []
-                
+
                 for future in as_completed(next_futures_map.values()):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
                     batch = next_batch_id_to_batch_map[batch_id]
                     new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", GRAPH_BASE_URL, failures, False, progress_callback=local_progress_callback))
-                    
+
                 pending_next_items = new_pending_next_items
 
             new_sub_site_ids = []
@@ -838,12 +831,12 @@ class FileEstimator(Estimator):
                         sites.extend(team_sites)
 
                     url = d.get("@odata.nextLink")
-                
+
             except Exception as e:
                 self._log_and_fail("Error in _get_top_level_sites", e, failures)
             finally:
                 self.url_invoker.token_manager.return_token_slot(token_data)
-            
+
             for site in sites:
                 self.site_to_metadata[site["id"]] = {
                     "isPersonalSite": site.get("isPersonalSite", False)
@@ -852,28 +845,28 @@ class FileEstimator(Estimator):
 
         except Exception as e:
             self._log_and_fail("Error in _calculate_site_metrics", e, failures)
-        
+
         return [site["id"] for site in sites]
 
     def _get_site_id_to_level(
-        self, 
-        sites: List[Dict[str, Any]], 
-        subsite_to_top_level_site: Dict[str, str], 
+        self,
+        sites: List[Dict[str, Any]],
+        subsite_to_top_level_site: Dict[str, str],
         failures: List[Dict[str, str]]
     ):
         site_id_to_level = {}
         parent_map = {}
-        
+
         for site in sites:
             site_id = site["id"]
             parent_ref = site.get("parentReference")
             if parent_ref and "siteId" in parent_ref:
                 parent_map[site_id] = parent_ref["siteId"]
-                
+
         def get_level_and_parent(site_id):
             if site_id in site_id_to_level:
                 return site_id_to_level[site_id], subsite_to_top_level_site.get(site_id, site_id)
-            
+
             parent_id = parent_map.get(site_id)
             if not parent_id:
                 level = 0
@@ -882,16 +875,16 @@ class FileEstimator(Estimator):
                 # If parent is not in our list, assume parent is level 0
                 level, top_level_parent = get_level_and_parent(parent_id)
                 level += 1
-                
+
             site_id_to_level[site_id] = level
             subsite_to_top_level_site[site_id] = top_level_parent
             return level, top_level_parent
-            
+
         for site in sites:
             level, top_level_par = get_level_and_parent(site["id"])
-            
+
         return site_id_to_level
-    
+
     def _append_tenant_level_metrics(
         self,
         site_ids: List[str],
@@ -908,7 +901,7 @@ class FileEstimator(Estimator):
                 if key not in tenant_metrics["driveCounts"]:
                     tenant_metrics["driveCounts"][key] = 0
                 tenant_metrics["driveCounts"][key] += value
-            
+
             if self.config.include_recycle_bin_contents:
                 self._update_recycle_bin_metrics(site_ids, tenant_metrics, site_discovery_progress_metrics, failures)
         except Exception as e:
@@ -920,7 +913,7 @@ class FileEstimator(Estimator):
         tenant_metrics: Dict[str, Any],
         site_discovery_progress_metrics: Dict[str, int],
         failures: List[Dict[str, str]]
-    ): 
+    ):
         try:
             recycle_bin_url = "/sites/{siteId}/recycleBin/items?$top=999&$select=size"
             batches = create_batches(recycle_bin_url, [{"siteId": site_id} for site_id in site_ids], self.config.parallel_batches, True)
@@ -942,12 +935,12 @@ class FileEstimator(Estimator):
             def local_progress_callback(responses: List, has_next=False):
                 site_discovery_progress_metrics["recycleBinItemCount"] = site_discovery_progress_metrics.get("recycleBinItemCount", 0) + len(responses)
                 self.progress_update_callback(
-                    "site_discovery", 
-                    count=site_discovery_progress_metrics.get("siteCount", 0), 
+                    "site_discovery",
+                    count=site_discovery_progress_metrics.get("siteCount", 0),
                     personalSiteCount=site_discovery_progress_metrics.get("personalSiteCount", 0),
                     teamSiteCount=site_discovery_progress_metrics.get("teamSiteCount", 0),
-                    driveCount=site_discovery_progress_metrics.get("driveCount", 0), 
-                    listCount=site_discovery_progress_metrics.get("listCount", 0), 
+                    driveCount=site_discovery_progress_metrics.get("driveCount", 0),
+                    listCount=site_discovery_progress_metrics.get("listCount", 0),
                     licenseCount=site_discovery_progress_metrics.get("licenseCount", 0),
                     recycleBinItemCount=site_discovery_progress_metrics.get("recycleBinItemCount", 0)
                 )
@@ -989,7 +982,7 @@ class FileEstimator(Estimator):
 
             while pending_next_items and not self.is_hard_stop_requested():
                 batches = create_batches("{url}", pending_next_items, self.config.parallel_batches, True)
-                
+
                 next_futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
@@ -997,18 +990,18 @@ class FileEstimator(Estimator):
                     next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, GRAPH_BETA_URL, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
-                    
+
                 from concurrent.futures import as_completed
-                
+
                 future_to_batch_id = {future: bid for bid, future in next_futures_map.items()}
                 new_pending_next_items = []
-                
+
                 for future in as_completed(next_futures_map.values()):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
                     batch = next_batch_id_to_batch_map[batch_id]
                     new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", GRAPH_BETA_URL, failures, False, local_progress_callback))
-                    
+
                 pending_next_items = new_pending_next_items
 
             for site_id, resp in site_to_resp_map.items():
@@ -1019,7 +1012,7 @@ class FileEstimator(Estimator):
 
                     if site_id not in tenant_metrics["siteMetrics"]:
                         tenant_metrics["siteMetrics"][site_id] = {}
-                    
+
                     tenant_metrics["siteMetrics"][site_id]["recycleBinSize"] = total_size
                     tenant_metrics["siteMetrics"][site_id]["recycleBinCount"] = item_count
 
@@ -1054,12 +1047,12 @@ class FileEstimator(Estimator):
             def local_progress_callback(responses: List, has_next=False):
                 site_discovery_progress_metrics["listCount"] += len(responses)
                 self.progress_update_callback(
-                    "site_discovery", 
-                    count=site_discovery_progress_metrics.get("siteCount", 0), 
+                    "site_discovery",
+                    count=site_discovery_progress_metrics.get("siteCount", 0),
                     personalSiteCount=site_discovery_progress_metrics.get("personalSiteCount", 0),
                     teamSiteCount=site_discovery_progress_metrics.get("teamSiteCount", 0),
-                    driveCount=site_discovery_progress_metrics.get("driveCount", 0), 
-                    listCount=site_discovery_progress_metrics.get("listCount", 0), 
+                    driveCount=site_discovery_progress_metrics.get("driveCount", 0),
+                    listCount=site_discovery_progress_metrics.get("listCount", 0),
                     licenseCount=site_discovery_progress_metrics.get("licenseCount", 0),
                     recycleBinItemCount=site_discovery_progress_metrics.get("recycleBinItemCount", 0)
                 )
@@ -1101,7 +1094,7 @@ class FileEstimator(Estimator):
 
             while pending_next_items and not self.is_hard_stop_requested():
                 batches = create_batches("{url}", pending_next_items, self.config.parallel_batches, True)
-                
+
                 next_futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
@@ -1109,18 +1102,18 @@ class FileEstimator(Estimator):
                     next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
-                    
+
                 from concurrent.futures import as_completed
-                
+
                 future_to_batch_id = {future: bid for bid, future in next_futures_map.items()}
                 new_pending_next_items = []
-                
+
                 for future in as_completed(next_futures_map.values()):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
                     batch = next_batch_id_to_batch_map[batch_id]
                     new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", GRAPH_BASE_URL, failures, False, local_progress_callback))
-                    
+
                 pending_next_items = new_pending_next_items
 
             total_lists = 0
@@ -1209,7 +1202,7 @@ class FileEstimator(Estimator):
 
                 all_licenses = d.get("value", [])
                 sharepoint_licenses = [
-                    l for l in all_licenses 
+                    l for l in all_licenses
                     if any(sp.get("servicePlanType", "").lower() == "sharepoint" for sp in l.get("servicePlans", []))
                 ]
                 # print("Sharepoint Licenses: " + str(len(sharepoint_licenses)))
@@ -1229,7 +1222,7 @@ class FileEstimator(Estimator):
             # Never use partial results; callers fall back to the lowest tier.
             licenses = []
             site_discovery_progress_metrics["licenseCount"] = 0
-        
+
         license_metrics = {
             "totalLicenseCount": {
                 "User": 0,
@@ -1277,7 +1270,7 @@ class FileEstimator(Estimator):
                         resp = batch_responses_map[req_id]
                         site_id = req["headers"]["siteId"]
                         is_personal = self.site_to_metadata.get(site_id, {}).get("isPersonalSite", False)
-                        
+
                         if is_personal and "body" in resp and "value" in resp["body"] and isinstance(resp["body"]["value"], list):
                             filtered_dls = [
                                 d for d in resp["body"]["value"]
@@ -1306,12 +1299,12 @@ class FileEstimator(Estimator):
             def local_progress_callback(responses: List, has_next=False):
                 site_discovery_progress_metrics["driveCount"] += len(responses)
                 self.progress_update_callback(
-                    "site_discovery", 
-                    count=site_discovery_progress_metrics.get("siteCount", 0), 
+                    "site_discovery",
+                    count=site_discovery_progress_metrics.get("siteCount", 0),
                     personalSiteCount=site_discovery_progress_metrics.get("personalSiteCount", 0),
                     teamSiteCount=site_discovery_progress_metrics.get("teamSiteCount", 0),
-                    driveCount=site_discovery_progress_metrics.get("driveCount", 0), 
-                    listCount=site_discovery_progress_metrics.get("listCount", 0), 
+                    driveCount=site_discovery_progress_metrics.get("driveCount", 0),
+                    listCount=site_discovery_progress_metrics.get("listCount", 0),
                     licenseCount=site_discovery_progress_metrics.get("licenseCount", 0),
                     recycleBinItemCount=site_discovery_progress_metrics.get("recycleBinItemCount", 0)
                 )
@@ -1354,7 +1347,7 @@ class FileEstimator(Estimator):
 
             while pending_next_items and not self.is_hard_stop_requested():
                 batches = create_batches("{url}", pending_next_items, self.config.parallel_batches, True)
-                
+
                 next_futures_map: Dict[int, Future[List[Dict[str, Any]]]] = {}
                 next_batch_id_to_batch_map: Dict[int, List[Dict[str, Any]]] = {}
                 idx = 0
@@ -1362,12 +1355,12 @@ class FileEstimator(Estimator):
                     next_futures_map[idx] = self.executor.submit(self.url_invoker.invoke, GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
                     next_batch_id_to_batch_map[idx] = batch
                     idx += 1
-                    
+
                 from concurrent.futures import as_completed
                 future_to_batch_id = {future: bid for bid, future in next_futures_map.items()}
-                    
+
                 new_pending_next_items = []
-                
+
                 for future in as_completed(next_futures_map.values()):
                     batch_id = future_to_batch_id[future]
                     responses = future.result()
@@ -1375,7 +1368,7 @@ class FileEstimator(Estimator):
                     batch_responses_map = get_batch_responses_map(responses, self.logger)
                     filter_system_dls_for_one_drive(responses, batch, batch_responses_map)
                     new_pending_next_items.extend(process_pagination_responses(batch, responses, site_to_resp_map, "siteId", GRAPH_BASE_URL, failures, False, local_progress_callback))
-                    
+
                 pending_next_items = new_pending_next_items
 
             drive_type_to_count = { "documentLibrary": 0, "personal": 0, "business": 0, "unknown": 0 }
@@ -1388,7 +1381,7 @@ class FileEstimator(Estimator):
                                 drive_type_to_count[entry["driveType"]] = 0
                             drive_type_to_count[entry["driveType"]] += 1
                         else:
-                            drive_type_to_count["unknown"] += 1 
+                            drive_type_to_count["unknown"] += 1
                     drives.extend(resp["body"]["value"])
                     if site_id not in subsite_to_drives:
                         subsite_to_drives[site_id] = []
@@ -1452,7 +1445,7 @@ class FileEstimator(Estimator):
 
         try:
             url = f"{GRAPH_BASE_URL}/drives/{drive_id}/items/{item_id}/content"
-            
+
             token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
             token = token_data["token"]
             session = self.url_invoker.token_manager.get_session()
@@ -1460,7 +1453,7 @@ class FileEstimator(Estimator):
                 "Authorization": f"Bearer {token}",
                 "Range": f"bytes=0-{MAX_PROBE_BYTES - 1}",  # 10 KB
             }
-            
+
             try:
                 with session.get(url, headers=headers, timeout=(10, 60), stream=True) as r:
                     if r.status_code in (200, 206):  # 206 Partial Content
@@ -1498,7 +1491,7 @@ class FileEstimator(Estimator):
                             with self.encryption_metrics_lock:
                                 self.drive_id_to_encrypted_file_count[drive_id] = self.drive_id_to_encrypted_file_count.get(drive_id, 0) + 1
                                 self.drive_id_to_encrypted_file_size[drive_id] = self.drive_id_to_encrypted_file_size.get(drive_id, 0) + file_size
-                            
+
                             drive_discovery_progress_metrics.increment("encryptedFileCount")
                     elif r.status_code != 416:
                         # 416 means the requested byte range starts beyond the end
@@ -1538,7 +1531,7 @@ class FileEstimator(Estimator):
         try:
             url = f"/drives/{drive_id}/items/{item_id}/versions?$select=size,id"
             is_first_page = True
-            
+
             while url and not self.is_hard_stop_requested():
                 req = {
                     "id": 0,
@@ -1548,14 +1541,14 @@ class FileEstimator(Estimator):
                 }
                 batch = [req]
                 responses = self.url_invoker.invoke(GRAPH_BASE_URL, batch, self.logger, self.stop_event, self.get_resource_type())
-                
+
                 if not responses:
                     break
 
                 resp = responses[0]
                 if "body" in resp and "value" in resp["body"]:
                     versions = resp["body"]["value"]
-                    
+
                     if is_first_page:
                         if len(versions) > 1: # Skip if only 1 version (current)
                             # Assuming reverse chronological order, skip the first one
@@ -1575,7 +1568,7 @@ class FileEstimator(Estimator):
                         with self.version_size_lock:
                             self.drive_id_to_version_size[drive_id] = self.drive_id_to_version_size.get(drive_id, 0) + version_size
                             self.drive_id_to_version_count[drive_id] = self.drive_id_to_version_count.get(drive_id, 0) + version_count
-                        
+
                         drive_discovery_progress_metrics.increment("versionCount", version_count)
 
                     if "body" in resp and "@odata.nextLink" in resp["body"]:
@@ -1617,8 +1610,8 @@ class FileEstimator(Estimator):
             })
 
     def _create_in_memory_tree(
-        self, 
-        drive_ids: List[str], 
+        self,
+        drive_ids: List[str],
         drive_discovery_progress_metrics: ThreadSafeMap,
         failures: List[Dict[str, str]],
         cumulative_completed_drives: Optional[AtomicInt] = None,
@@ -1628,13 +1621,13 @@ class FileEstimator(Estimator):
         self.processed_versions_count = AtomicInt(0)
         self.processed_encryption_count = AtomicInt(0)
         total_drives = total_drives_count if total_drives_count is not None else len(drive_ids)
-        
+
         adj_list: Dict[str, Dict[str, List[str]]] = {}
         parent_references: Dict[str, Dict[str, str]] = {}
         folder_nodes: Dict[str, Dict[str, FolderNode]] = {}
         drive_id_to_buckets: Dict[str, Dict[Tuple[int, float], int]] = {}
         drive_id_to_total_size: Dict[str, int] = {}
-        
+
         for drive_id in drive_ids:
             adj_list[drive_id] = {}
             parent_references[drive_id] = {}
@@ -1866,10 +1859,10 @@ class FileEstimator(Estimator):
                 self.encryption_executor.shutdown(wait=True)
 
     def _calculate_drive_metrics(
-        self, 
-        drive_ids: List[str], 
-        drive_id_to_adj_list: Dict[str, Dict[str, List[str]]], 
-        parent_references: Dict[str, Dict[str, str]], 
+        self,
+        drive_ids: List[str],
+        drive_id_to_adj_list: Dict[str, Dict[str, List[str]]],
+        parent_references: Dict[str, Dict[str, str]],
         folder_nodes: Dict[str, Dict[str, FolderNode]],
         drive_id_to_buckets: Dict[str, Dict[Tuple[int, float], int]],
         failures: List[Dict[str, str]]
@@ -1900,14 +1893,14 @@ class FileEstimator(Estimator):
                 drive_metrics[drive_id] = metrics
             else:
                 drive_metrics[drive_id].update(metrics)
-        
+
         return drive_metrics
 
     def _calculate_metrics_using_regular_parsing(
-        self, 
-        drive_ids: List[str], 
-        drive_id_to_adj_list: Dict[str, Dict[str, List[str]]], 
-        parent_references: Dict[str, Dict[str, str]], 
+        self,
+        drive_ids: List[str],
+        drive_id_to_adj_list: Dict[str, Dict[str, List[str]]],
+        parent_references: Dict[str, Dict[str, str]],
         folder_nodes: Dict[str, Dict[str, FolderNode]],
         failures: List[Dict[str, str]]
     ) -> Dict[str, Any]:
@@ -1929,13 +1922,13 @@ class FileEstimator(Estimator):
                 "folderCountExceedingDepthLimit": AtomicInt(0),
                 "fileCountExceedingDepthLimit": AtomicInt(0)
             }
-        
+
         def _bfs(drive_id, node_id, current_depth = 1):
             try:
                 node = folder_nodes.get(drive_id, {}).get(node_id)
                 if current_depth > self.config.max_allowed_depth:
                     additional_metrics[drive_id]["folderCountExceedingDepthLimit"].increment()
-                
+
                 # If folder is at depth D >= max_allowed_depth, direct files are at depth D + 1 > max_allowed_depth
                 if current_depth >= self.config.max_allowed_depth and node:
                     if node.direct_file_count > 0:
@@ -1949,7 +1942,7 @@ class FileEstimator(Estimator):
                 active_thread_count.decrement()
                 with self.condition:
                     self.condition.notify_all()
-        
+
         for drive_id in drive_ids:
             nodes = folder_nodes.get(drive_id, {})
             for root in roots.get(drive_id, []):
@@ -1969,10 +1962,10 @@ class FileEstimator(Estimator):
         return additional_metrics
 
     def _calculate_metrics_using_upside_down_parsing(
-        self, 
-        drive_ids: List[str], 
-        drive_id_to_adj_list: Dict[str, Dict[str, List[str]]], 
-        parent_references: Dict[str, Dict[str, str]], 
+        self,
+        drive_ids: List[str],
+        drive_id_to_adj_list: Dict[str, Dict[str, List[str]]],
+        parent_references: Dict[str, Dict[str, str]],
         folder_nodes: Dict[str, Dict[str, FolderNode]],
         drive_id_to_buckets: Dict[str, Dict[Tuple[int, float], int]],
         failures: List[Dict[str, str]],
@@ -1996,7 +1989,7 @@ class FileEstimator(Estimator):
                     "sizeRange": size_range,
                     "count": count
                 })
-        
+
         try:
             dependency_set = ThreadSafeSortedSet()
             resource_to_dependency_count = ThreadSafeMap()
@@ -2030,34 +2023,34 @@ class FileEstimator(Estimator):
                 try:
                     active_thread_count.increment()
                     self.tree_executor.submit(
-                        self._extract_metrics_from_subtrees, 
+                        self._extract_metrics_from_subtrees,
                         d_id,
-                        leaf_id, 
-                        drive_id_to_adj_list, 
-                        parent_references, 
-                        folder_nodes, 
-                        dependency_set, 
-                        resource_to_dependency_count, 
-                        resource_metrics, 
-                        drive_metrics, 
+                        leaf_id,
+                        drive_id_to_adj_list,
+                        parent_references,
+                        folder_nodes,
+                        dependency_set,
+                        resource_to_dependency_count,
+                        resource_metrics,
+                        drive_metrics,
                         active_thread_count
                     )
                 except Exception as e:
                     active_thread_count.decrement()
                     self._log_and_fail(f"Error while submitting to executor in _calculate_drive_metrics", e, failures)
-            
+
             with self.condition:
                 while active_thread_count.get_value() > 0:
                     self.condition.wait()
-            
+
             return drive_metrics
         except Exception as e:
             self._log_and_fail(f"Error in _calculate_drive_metrics for drive {drive_ids}", e, failures)
-            
+
         return drive_metrics
-    
+
     def _extract_metrics_from_subtrees(
-        self, 
+        self,
         drive_id: str,
         folder_id: str,
         drive_id_to_adj_list: Dict[str, Dict[str, List[str]]],
@@ -2068,7 +2061,7 @@ class FileEstimator(Estimator):
         resource_metrics: Dict[str, Any],
         drive_metrics: Dict[str, Dict[str, Any]],
         active_thread_count: AtomicInt
-    ):       
+    ):
         try:
             node = folder_nodes.get(drive_id, {}).get(folder_id)
 
@@ -2113,16 +2106,16 @@ class FileEstimator(Estimator):
                     dependency_set.add((dependency_count_of_par, parent_key))
                 else:
                     self.tree_executor.submit(
-                        self._extract_metrics_from_subtrees, 
+                        self._extract_metrics_from_subtrees,
                         drive_id,
-                        parent_resource_id, 
-                        drive_id_to_adj_list, 
-                        parent_references, 
-                        folder_nodes, 
-                        dependency_set, 
-                        resource_to_dependency_count, 
-                        resource_metrics, 
-                        drive_metrics, 
+                        parent_resource_id,
+                        drive_id_to_adj_list,
+                        parent_references,
+                        folder_nodes,
+                        dependency_set,
+                        resource_to_dependency_count,
+                        resource_metrics,
+                        drive_metrics,
                         active_thread_count
                     )
                     active_thread_count.increment()
@@ -2169,7 +2162,7 @@ class FileEstimator(Estimator):
             top_level_site = subsite_to_top_level_site.get(subsite_id, subsite_id)
             if subsite_id == top_level_site:
                 continue
-            
+
             top_level_metric = metrics["siteMetrics"].get(top_level_site, {})
             if (top_level_metric.get("fileCount", 0) + top_level_metric.get("folderCount", 0) + top_level_metric.get("shortcutCount", 0)) <= limit:
                 continue
@@ -2190,7 +2183,7 @@ class FileEstimator(Estimator):
                 if dl_id in dl_ids:
                     parent_subsite = s_id
                     break
-            
+
             if not parent_subsite:
                 continue
 
@@ -2239,11 +2232,11 @@ class FileEstimator(Estimator):
         all_children = set()
         for children in adj_list.values():
             all_children.update(children)
-        
+
         roots = [node_id for node_id in nodes.keys() if node_id not in all_children or (nodes[node_id].name == "root")]
 
         active_thread_count = AtomicInt(0)
-        
+
         def _bfs(node_id):
             try:
                 res_details = nodes.get(node_id)
@@ -2323,18 +2316,18 @@ class FileEstimator(Estimator):
     def _get_sites_for_users(self, email_ids: List[str], site_discovery_progress_metrics: Dict[str, Any]) -> Dict[str, str]:
         from concurrent.futures import as_completed
         import urllib.parse
-        
+
         mail_to_top_level_site = {}
         token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
         token = token_data["token"]
         session = self.url_invoker.token_manager.get_session()
         headers = {"Authorization": f"Bearer {token}"}
-        
+
         def fetch_drives_ids(email):
             try:
                 encoded_email = urllib.parse.quote(str(email).strip(), safe="")
                 url = f"{GRAPH_BASE_URL}/users/{encoded_email}/drives?$select=sharePointIds"
-                
+
                 attempts = 0
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
@@ -2360,11 +2353,11 @@ class FileEstimator(Estimator):
 
         try:
             future_to_email = {self.executor.submit(fetch_drives_ids, email): email for email in email_ids}
-            
+
             for future in as_completed(future_to_email):
                 email = future_to_email[future]
                 upn, response_data = future.result()
-                
+
                 if response_data and "value" in response_data:
                     site_discovery_progress_metrics["siteCount"] += 1
                     site_discovery_progress_metrics["personalSiteCount"] += 1
@@ -2374,11 +2367,11 @@ class FileEstimator(Estimator):
                         if sp_ids and "siteId" in sp_ids and "siteUrl" in sp_ids:
                             site_id = sp_ids["siteId"]
                             site_url = sp_ids["siteUrl"]
-                            
+
                             self.id_to_display[site_id] = site_url
                             mail_to_top_level_site[upn] = site_id
                             break
-                            
+
                     self.progress_update_callback(
                         "site_discovery",
                         count=site_discovery_progress_metrics["siteCount"],
@@ -2387,19 +2380,19 @@ class FileEstimator(Estimator):
                     )
         finally:
             self.url_invoker.token_manager.return_token_slot(token_data)
-            
+
         return mail_to_top_level_site
 
     def _get_sites_from_urls(self, site_urls: List[str], site_discovery_progress_metrics: Dict[str, Any], failures: List[Dict[str, str]]) -> Dict[str, str]:
         from concurrent.futures import as_completed
         import urllib.parse
-        
+
         url_to_site_id = {}
         token_data = self.url_invoker.token_manager.get_valid_token_slot(self.logger)
         token = token_data["token"]
         session = self.url_invoker.token_manager.get_session()
         headers = {"Authorization": f"Bearer {token}"}
-        
+
         def fetch_site_id(site_url):
             try:
                 validated_url = security_validators.validate_sharepoint_url(
@@ -2411,9 +2404,9 @@ class FileEstimator(Estimator):
                 path = parsed.path
                 if path.endswith("/"):
                     path = path[:-1]
-                
+
                 url = f"{GRAPH_BASE_URL}/sites/{hostname}:{path}?$select=id,isPersonalSite"
-                
+
                 attempts = 0
                 max_attempts = self.config.retries + 1
                 while attempts < max_attempts and not self.is_hard_stop_requested():
@@ -2439,23 +2432,23 @@ class FileEstimator(Estimator):
 
         try:
             future_to_url = {self.executor.submit(fetch_site_id, u): u for u in site_urls}
-            
+
             for future in as_completed(future_to_url):
                 site_url = future_to_url[future]
                 url, response_data = future.result()
-                
+
                 if response_data and "id" in response_data:
                     site_id = response_data["id"]
                     is_personal = response_data.get("isPersonalSite", False)
                     url_to_site_id[url] = site_id
-                    
+
                     self.site_to_metadata[site_id] = {"isPersonalSite": is_personal}
                     if is_personal:
                         site_discovery_progress_metrics["personalSiteCount"] += 1
                     else:
                         site_discovery_progress_metrics["teamSiteCount"] += 1
                     site_discovery_progress_metrics["siteCount"] += 1
-                    
+
                     self.id_to_display[site_id] = site_url
                 else:
                     failures.append({
@@ -2463,7 +2456,7 @@ class FileEstimator(Estimator):
                         "type": FailureType.NOT_FOUND.name,
                         "message": "Site collection not found."
                     })
-                    
+
                 self.progress_update_callback(
                     "site_discovery",
                     count=site_discovery_progress_metrics["siteCount"],
@@ -2472,5 +2465,5 @@ class FileEstimator(Estimator):
                 )
         finally:
             self.url_invoker.token_manager.return_token_slot(token_data)
-            
+
         return url_to_site_id

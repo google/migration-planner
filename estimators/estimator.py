@@ -18,7 +18,7 @@ class Estimator:
 
     def calculate_resource_count(self, data: Dict[str, Any], failures: List[Dict[str, str]]) -> Dict[str, int]:
         raise NotImplementedError("Subclasses must implement the estimate method")
-    
+
     def calculate_migration_eta(self, data: Dict[str, Any]) -> float:
         """Calculates duration in HOURS based on batching throughput constraints."""
         item_counts = data.get("item_counts", [])
@@ -27,7 +27,7 @@ class Estimator:
         batch_time = data.get("batch_time", 1)
         user_limit = data.get("user_limit", 1)
         multiplier = data.get("multiplier", 1)
-        
+
         active_counts = [c for c in item_counts if c > 0]
         if not active_counts:
             return 0.0
@@ -52,13 +52,13 @@ class Estimator:
             previous_level = current_level
 
         return multiplier * (total_seconds / 3600.0)
-    
+
     def get_resource_type(self) -> str:
         raise NotImplementedError("Subclasses must implement the get_resource_type method")
-    
+
     def get_migration_type(self) -> str:
         raise NotImplementedError("Subclasses must implement the get_migration_type method")
-    
+
     def shutdown(self):
         if self.archive_executor:
             self.archive_executor.shutdown(wait=False)

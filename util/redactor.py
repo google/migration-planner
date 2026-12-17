@@ -18,8 +18,8 @@ import json
 import os
 import re
 import threading
-import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List
+import urllib.parse
 
 RAW_OUTPUT_ENV = "MP_IT_RAW_OUTPUT"
 SECRET, TENANT_ID, CLIENT_ID = "<SECRET>", "<TENANT_ID>", "<CLIENT_ID>"
@@ -65,11 +65,21 @@ def _url_encoded(value: str) -> str:
   return urllib.parse.quote(value, safe="")
 
 
-def _mask_home(text: str, home: str | None = None, ignore_case: bool | None = None) -> str:
-  """Replaces the user's home directory with <HOME>.
+def _mask_home(
+    text: str, home: str | None = None, ignore_case: bool | None = None
+) -> str:
+  r"""Replaces the user's home directory with <HOME>.
 
   Windows paths are case-insensitive, so there the same folder can be logged
-  as 'C:\\Users\\name' or 'c:\\users\\name'; both are replaced.
+  as 'C:\Users\name' or 'c:\users\name'; both are replaced.
+
+  Args:
+    text: Log or error string to scrub.
+    home: Optional home directory override for testing.
+    ignore_case: Whether to match the home prefix case-insensitively.
+
+  Returns:
+    The input text with occurrences of the home path replaced by <HOME>.
   """
   if home is None:
     home = os.path.expanduser("~")
@@ -78,7 +88,9 @@ def _mask_home(text: str, home: str | None = None, ignore_case: bool | None = No
   if ignore_case is None:
     ignore_case = os.name == "nt"
   if ignore_case:
-    return re.sub(re.escape(home), lambda _: "<HOME>", text, flags=re.IGNORECASE)
+    return re.sub(
+        re.escape(home), lambda _: "<HOME>", text, flags=re.IGNORECASE
+    )
   return text.replace(home, "<HOME>")
 
 
@@ -326,8 +338,13 @@ def truncate(text: str, max_len: int = DEFAULT_HTTP_ERROR_MAX_LEN) -> str:
   return text[: max_len - 3].rstrip() + "..."
 
 
-def _summary_parts_from_payload(parsed: Dict[str, Any]) -> tuple[list[str], list[str]]:
+def _summary_parts_from_payload(
+    parsed: Dict[str, Any],
+) -> tuple[list[str], list[str]]:
   """Extracts code, message and identifier fields from a parsed JSON payload.
+
+  Args:
+    parsed: Decoded JSON error response dictionary.
 
   Returns:
     Identifier fields first, then verbose text fields, so identifiers stay

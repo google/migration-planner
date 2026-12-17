@@ -186,6 +186,7 @@ class CertTokenManager(TokenManager):
           if current_logger:
             current_logger(warn_msg)
       except Exception as decode_err:  # pylint: disable=broad-except
+        # Opaque or malformed non-JWT tokens must not block SharePoint token acquisition.
         logger.debug(
             "Skipping SharePoint JWT role inspection for non-JWT token: %s",
             decode_err,

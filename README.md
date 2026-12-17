@@ -88,6 +88,23 @@ The Migration Planner is a desktop application designed to help deployment partn
     git rev-parse HEAD
     ```
     The commit SHA that `git rev-parse HEAD` prints must match the commit shown for `<release-tag>` on the Releases page. If it doesn't, delete the copy and download it again from the official repository.
+3.  **Verify release checksums, SLSA build provenance, and signed tag**:
+    ```bash
+    # Download release archive, SHA256SUMS.txt, and verify checksum + SLSA provenance
+    gh release download <release-tag> --repo google/migration-planner -D ./release-verify
+    (cd ./release-verify && sha256sum -c SHA256SUMS.txt)
+    gh attestation verify ./release-verify/migration-planner-<release-tag>.tar.gz --repo google/migration-planner
+    ```
+    To also verify the maintainer's Git tag signature locally, check the
+    **Verified** tag badge on GitHub or import the signing maintainer's public
+    key (from `https://github.com/<maintainer>.gpg` for GPG, or
+    `https://github.com/<maintainer>.keys` configured via
+    `git config gpg.ssh.allowedSignersFile` for SSH; see `.github/CODEOWNERS`
+    for maintainers) before running:
+    ```bash
+    # After importing/trusting the release maintainer's GPG or SSH public key:
+    git tag -v <release-tag>
+    ```
 
 ### 1. Python Version
 

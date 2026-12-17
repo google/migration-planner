@@ -18,9 +18,9 @@ def generate_data(
 ):
     if seed is not None:
         random.seed(seed)
-        
+
     os.makedirs(output_dir, exist_ok=True)
-    
+
     data = {
         "users": {},
         "mailboxes": {},
@@ -28,25 +28,25 @@ def generate_data(
         "flattened_mailboxes": {}
     }
     folder_id_counter = 1
-    
+
     for i in range(num_users):
         user_id = f"user{i+1}@example.com"
         mailbox_id = f"archive-{i+1}"
         data["users"][user_id] = mailbox_id
         data["mailboxes"][mailbox_id] = []
-        
+
         target_mails = random.randint(min_mails, max_mails)
         remaining_mails = target_mails
-        
+
         num_top_folders = random.randint(min_top_folders, max_top_folders)
         top_folders = []
-        
+
         for j in range(num_top_folders):
             folder_id = f"folder-{folder_id_counter}"
             folder_id_counter += 1
             data["mailboxes"][mailbox_id].append(folder_id)
             top_folders.append(folder_id)
-            
+
             data["folders"][folder_id] = {
                 "id": folder_id,
                 "totalItemCount": 0,
@@ -54,25 +54,25 @@ def generate_data(
                 "childFolders": [],
                 "fail": random.random() < 0.05
             }
-            
+
         def build_tree(folder_id, depth, current_max_depth):
             nonlocal remaining_mails, folder_id_counter
-            
+
             if depth >= current_max_depth or remaining_mails <= 0:
                 return
-                
+
             num_children = random.randint(min_child_folders, max_child_folders) if depth < current_max_depth - 1 else 0
-            
+
             for _ in range(num_children):
                 child_id = f"folder-{folder_id_counter}"
                 folder_id_counter += 1
-                
+
                 data["folders"][folder_id]["childFolders"].append(child_id)
                 data["folders"][folder_id]["childFolderCount"] += 1
-                
+
                 mails = random.randint(0, min(100000, remaining_mails)) if remaining_mails > 0 else 0
                 remaining_mails -= mails
-                
+
                 data["folders"][child_id] = {
                     "id": child_id,
                     "totalItemCount": mails,
@@ -80,17 +80,17 @@ def generate_data(
                     "childFolders": [],
                     "fail": random.random() < 0.05
                 }
-                
+
                 build_tree(child_id, depth + 1, current_max_depth)
-                
+
         for tf in top_folders:
             mails = random.randint(0, min(50000, remaining_mails)) if remaining_mails > 0 else 0
             remaining_mails -= mails
             data["folders"][tf]["totalItemCount"] = mails
-            
+
             current_max_depth = random.randint(min_depth, max_depth)
             build_tree(tf, 1, current_max_depth)
-            
+
         if remaining_mails > 0 and top_folders:
             data["folders"][top_folders[-1]]["totalItemCount"] += remaining_mails
             remaining_mails = 0
@@ -98,16 +98,16 @@ def generate_data(
     # Calculate expected results
     data["expected_result"] = {}
     data["expected_result_with_failures"] = {}
-    
+
     def calculate_counts(mailbox_id, folder_id, fail_simulation, prepare_flattened_mailbox = False):
         folder = data["folders"][folder_id]
         count = folder["totalItemCount"]
         if prepare_flattened_mailbox:
             data["flattened_mailboxes"][mailbox_id].append(folder_id)
-        
+
         if fail_simulation and folder.get("fail", False):
             return count
-            
+
         for child_id in folder["childFolders"]:
             count += calculate_counts(mailbox_id, child_id, fail_simulation, prepare_flattened_mailbox)
         return count
@@ -143,9 +143,9 @@ if __name__ == "__main__":
     parser.add_argument("--min-mails", type=int, default=500000, help="Min mails per user")
     parser.add_argument("--max-mails", type=int, default=1000000, help="Max mails per user")
     parser.add_argument("--seed", type=int, default=None, help="Random seed for determinism")
-    
+
     args = parser.parse_args()
-    
+
     generate_data(
         num_users=args.users,
         min_top_folders=args.min_top,

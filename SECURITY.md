@@ -27,7 +27,8 @@ Report vulnerabilities privately through either of these channels:
 To help us triage your report, please include:
 
 *   the release tag or commit SHA, operating system, and Python version;
-*   the affected planner (Exchange Online, Files, or Teams & Chat) and scan mode;
+*   the affected planner (Exchange Online, Files, or Teams & Chat) and scan
+    mode;
 *   a description of the vulnerability and its potential impact;
 *   steps to reproduce or a proof of concept.
 

@@ -77,6 +77,15 @@ class SessionCredentialStore:
     self._lock = threading.Lock()
 
   def get(self, key: str) -> Optional[str]:
+    """Returns the value stored in memory for ``key``.
+
+    Args:
+      key: Identifier of the credential entry to look up.
+
+    Returns:
+      The stored secret string, or ``None`` if ``key`` is not present in this
+      session store.
+    """
     with self._lock:
       return self._values.get(key)
 
@@ -106,11 +115,23 @@ class KeyringCredentialStore:
     self.description = f"{backend_cls.__module__}.{backend_cls.__name__}"
 
   def get(self, key: str) -> Optional[str]:
+    """Reads a stored secret from the OS keyring backend.
+
+    Args:
+      key: Identifier of the credential entry to look up.
+
+    Returns:
+      The stored non-empty secret string, or ``None`` if no entry or only an
+      empty value exists for ``key``.
+    """
     try:
       value = self._backend.get_password(self._service, key)
+    # Backends raise platform-specific non-KeyringError exceptions (e.g.
+    # OSError, RuntimeError, D-Bus errors) that must become CredentialStoreError.
     except Exception as err:  # pylint: disable=broad-except
       raise CredentialStoreError(
-          f"Unable to read from the OS credential store ({_describe_error(err)})."
+          "Unable to read from the OS credential store"
+          f" ({_describe_error(err)})."
       ) from err
     if value:
       redactor.register_secret(value)
@@ -120,6 +141,8 @@ class KeyringCredentialStore:
     redactor.register_secret(value)
     try:
       self._backend.set_password(self._service, key, value)
+    # Backends raise platform-specific non-KeyringError exceptions (e.g.
+    # OSError, RuntimeError, D-Bus errors) that must become CredentialStoreError.
     except Exception as err:  # pylint: disable=broad-except
       raise CredentialStoreError(
           f"Unable to save to the OS credential store ({_describe_error(err)})."
@@ -128,11 +151,14 @@ class KeyringCredentialStore:
   def delete(self, key: str) -> None:
     try:
       self._backend.delete_password(self._service, key)
+    # Backends raise platform-specific non-KeyringError exceptions (e.g.
+    # OSError, RuntimeError, D-Bus errors) that must be checked or sanitized.
     except Exception as err:  # pylint: disable=broad-except
       if _is_missing_entry_error(err):
         return
       raise CredentialStoreError(
-          f"Unable to remove from the OS credential store ({_describe_error(err)})."
+          "Unable to remove from the OS credential store"
+          f" ({_describe_error(err)})."
       ) from err
 
 
@@ -142,7 +168,7 @@ CredentialStore = Union[SessionCredentialStore, KeyringCredentialStore]
 def _is_missing_entry_error(err: BaseException) -> bool:
   """Returns True when keyring reports that no entry exists for the key."""
   try:
-    from keyring import errors as keyring_errors  # pylint: disable=g-import-not-at-top
+    keyring_errors = importlib.import_module("keyring.errors")
   except ImportError:
     return False
   return isinstance(err, keyring_errors.PasswordDeleteError)
@@ -165,12 +191,20 @@ def _native_backend_classes() -> Iterator[type]:
 
 
 def _select_native_backend() -> Optional[Any]:
-  """Returns an instance of the first viable OS-native keyring backend."""
+  """Selects and instantiates an OS-native keyring backend.
+
+  Returns:
+    An instance of the first viable OS-native keyring backend for this
+    platform, or ``None`` if no supported platform backend is installed and
+    usable.
+  """
   for backend_cls in _native_backend_classes():
     try:
       if not backend_cls.viable:
         continue
       backend = backend_cls()
+    # Backend probing can raise platform daemon or initialization errors on
+    # headless/locked systems; skip unusable backends and try the next one.
     except Exception as err:  # pylint: disable=broad-except
       logger.debug("Keyring backend %s is not usable: %s", backend_cls, err)
       continue
@@ -178,6 +212,8 @@ def _select_native_backend() -> Optional[Any]:
       try:
         # Keep entries on this computer instead of roaming with the profile.
         backend.persist = "local machine"
+      # Local-machine persistence is best-effort; do not discard a working
+      # backend if setting the optional attribute fails.
       except Exception as err:  # pylint: disable=broad-except
         logger.debug("Unable to set Credential Manager persistence: %s", err)
     return backend

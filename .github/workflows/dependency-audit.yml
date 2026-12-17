@@ -11,8 +11,10 @@
 name: Dependency integrity & vulnerability audit
 
 on:
+  push:
+    branches: [main]
   pull_request:
-    branches: [main, test/refactoring-changes-consolidation]
+    branches: [main]
     paths:
       - 'requirements.in'
       - 'requirements.lock'
@@ -87,10 +89,9 @@ jobs:
         run: |
           "$VENV_PY" -m util.dependency_guard --strict --verify-record --json
 
-      # The planner itself currently needs Python 3.12+, so the 3.11 legs only
-      # verify the lock.
+      # Verify security and provenance unit tests across all supported Python
+      # versions (3.11-3.13).
       - name: Run security & provenance unit tests
-        if: matrix.python-version != '3.11'
         run: |
           "$VENV_PY" -m unittest \
             tests.util.dependency_guard_test \

@@ -27,7 +27,7 @@ class ThreadSafeSortedSet():
     def __init__(self):
         self.sorted_set = SortedSet()
         self.lock = threading.Lock()
-    
+
     def add(self, value):
         with self.lock:
             self.sorted_set.add(value)
@@ -41,17 +41,17 @@ class ThreadSafeMap():
     def __init__(self):
         self.map = {}
         self.lock = threading.Lock()
-    
+
     def update(self, key, value):
         with self.lock:
             self.map[key] = value
-    
+
     def get(self, key, default_value):
         if self.contains(key):
             with self.lock:
                 return self.map.get(key)
         return default_value
-    
+
     def contains(self, key):
         with self.lock:
             return key in self.map

@@ -26,10 +26,10 @@ import threading
 import urllib.parse
 
 class TestEOInPlaceArchiveLoad(unittest.TestCase):
-    
+
     # Flag to enable/disable simulated failures (defaults to True)
     simulate_failures = os.environ.get("SIMULATE_FAILURES", "True").lower() == "true"
-    
+
     # Flag to enable/disable quota tracking (defaults to False)
     track_quotas = os.environ.get("TRACK_QUOTAS", "False").lower() == "true"
 
@@ -71,7 +71,7 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
     def setUp(self):
         self.mock_url_invoker = MagicMock(spec=UrlInvoker)
         self.mock_child_folder_url_invoker = MagicMock(spec=UrlInvoker)
-        
+
         self.config = ScanConfig(
             tenant_id="test-tenant",
             client_ids=["test-client-1", "test-client-2"],
@@ -92,7 +92,7 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
             backoff=1,
             eta_max_users=5
         )
-        
+
         self.stop_event = threading.Event()
 
         # EOInPlaceArchiveEstimator authenticates its auxiliary TokenManager inside
@@ -110,7 +110,7 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
             stop_event=self.stop_event,
             use_delta_api=self.use_delta_api
         )
-        
+
         # Quota tracking
         self.max_concurrent_per_mailbox = 0
         self.max_batch_size = 0
@@ -119,33 +119,33 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
 
     def _run_simulation(self):
         data = self.test_data
-        
+
         # Quota tracking per app
         self.max_concurrent_app1 = 0
         self.max_concurrent_app2 = 0
         self.active_requests_app1 = {}
         self.active_requests_app2 = {}
-        
+
         # Token pools
         num_app1_tokens = self.config.concurrency * len(self.config.client_ids)
         num_app2_tokens = len(self.config.client_ids)
-        
+
         app1_token_pool = threading.Semaphore(num_app1_tokens)
         app2_token_pool = threading.Semaphore(num_app2_tokens)
-        
+
         def make_mock_invoke(app_id, us_delta_apis=False):
             token_pool = app1_token_pool if app_id == 1 else app2_token_pool
-            
+
             def mock_invoke(base_url, batch, logger, stop_event, resource_type):
                 token_pool.acquire()
                 try:
                     mailbox_ids = []
-                    
+
                     if self.track_quotas:
                         # Assert batch size
                         with self.active_requests_lock:
                             self.max_batch_size = max(self.max_batch_size, len(batch))
-                            
+
                         # Identify mailbox IDs in this batch
                         for req in batch:
                             if "headers" in req:
@@ -164,15 +164,15 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                     self.max_concurrent_app1 = max(self.max_concurrent_app1, active_reqs[mid])
                                 else:
                                     self.max_concurrent_app2 = max(self.max_concurrent_app2, active_reqs[mid])
-                            
+
                     # Simulate network delay
                     time.sleep(random.uniform(0.01, 0.1))
-                    
+
                     responses = []
                     for req in batch:
                         req_id = req.get("id")
                         url = req.get("url")
-                        
+
                         if "headers" in req and "userId" in req["headers"]:
                             user_id = req["headers"]["userId"]
                             if user_id in data["users"]:
@@ -186,7 +186,7 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                 })
                             else:
                                 responses.append({"id": req_id, "status": 404, "body": {"error": {"message": "User not found"}}})
-                                
+
                         elif "headers" in req and "folderId" in req["headers"]:
                             if self.use_delta_api:
                                 assert False, "Delta APIs should not use child folder mocks"
@@ -194,7 +194,7 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                             folder_id = req["headers"]["folderId"]
                             if folder_id in data["folders"]:
                                 f_data = data["folders"][folder_id]
-                                
+
                                 if self.simulate_failures and f_data.get("fail", False):
                                     responses.append({
                                         "id": req_id,
@@ -210,7 +210,7 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                     parsed_url = urllib.parse.urlparse(url)
                                     query_params = urllib.parse.parse_qs(parsed_url.query)
                                     skip = int(query_params.get("$skip", [0])[0])
-                                    
+
                                     page_size = TestEOInPlaceArchiveLoad.PAGE_SIZE
 
                                     sliced_child_ids = f_data["childFolders"][skip : skip + page_size]
@@ -222,9 +222,9 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                             "totalItemCount": c_data["totalItemCount"],
                                             "childFolderCount": c_data["childFolderCount"]
                                         })
-                                    
+
                                     body = {"value": child_list}
-                                    
+
                                     if skip + page_size < len(f_data["childFolders"]):
                                         new_query = query_params.copy()
                                         new_query["$skip"] = [str(skip + page_size)]
@@ -238,17 +238,17 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                     })
                             else:
                                 responses.append({"id": req_id, "status": 404, "body": {"error": {"message": "Folder not found"}}})
-                                
+
                         elif "headers" in req and "mailboxId" in req["headers"]:
                             mailbox_id = req["headers"]["mailboxId"]
                             mailbox_key = "mailboxes" if self.use_delta_api is False else "flattened_mailboxes"
 
-                            if mailbox_id in data[mailbox_key]:                                
+                            if mailbox_id in data[mailbox_key]:
                                 # Pagination support
                                 parsed_url = urllib.parse.urlparse(url)
                                 query_params = urllib.parse.parse_qs(parsed_url.query)
                                 skip = int(query_params.get("$skip", [0])[0])
-                                
+
                                 page_size = TestEOInPlaceArchiveLoad.PAGE_SIZE
 
                                 sliced_folder_ids = data[mailbox_key][mailbox_id][skip : skip + page_size]
@@ -260,15 +260,15 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                         "totalItemCount": f_data["totalItemCount"],
                                         "childFolderCount": f_data["childFolderCount"]
                                     })
-    
+
                                 body = {"value": folder_list}
-                                
+
                                 if skip + page_size < len(data[mailbox_key][mailbox_id]):
                                     new_query = query_params.copy()
                                     new_query["$skip"] = [str(skip + page_size)]
                                     next_link = parsed_url.path + "?" + urllib.parse.urlencode(new_query, doseq=True)
                                     body["@odata.nextLink"] = next_link
-                                    
+
                                 responses.append({
                                     "id": req_id,
                                     "status": 200,
@@ -278,13 +278,13 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
                                 responses.append({"id": req_id, "status": 404, "body": {"error": {"message": "Mailbox not found"}}})
                         else:
                             responses.append({"id": req_id, "status": 400, "body": {"error": {"message": "Bad Request"}}})
-                            
+
                     if self.track_quotas:
                         with self.active_requests_lock:
                             active_reqs = self.active_requests_app1 if app_id == 1 else self.active_requests_app2
                             for mid in mailbox_ids:
                                 active_reqs[mid] -= 1
-                                
+
                     return responses
                 finally:
                     token_pool.release()
@@ -296,33 +296,33 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
         user_ids = list(data["users"].keys())
         input_data = {"user_ids": user_ids}
         failures = []
-        
+
         result = self.estimator.calculate_resource_count(input_data, failures)
         return result, failures
 
     def test_load_simulation(self):
         user_ids = list(self.test_data["users"].keys())
         print(f"Starting load test for {len(user_ids)} users (Simulate Failures: {self.simulate_failures}, Track Quotas: {self.track_quotas})...")
-        
+
         start_time = time.time()
         result, failures = self._run_simulation()
         end_time = time.time()
-        
+
         print(f"Load test completed in {end_time - start_time:.2f} seconds")
         print(f"Total failures recorded: {len(failures)}")
-        
+
         if self.track_quotas:
             print(f"Max batch size observed: {self.max_batch_size}")
             print(f"Max concurrent requests per mailbox observed (App 1): {self.max_concurrent_app1}")
             print(f"Max concurrent requests per mailbox observed (App 2): {self.max_concurrent_app2}")
-        
+
         self.assertEqual(len(result), len(user_ids))
         for user_id in user_ids:
             if self.simulate_failures is False:
                 self.assertEqual(result[user_id], self.test_data["expected_result"][user_id], f"Result mismatch for user {user_id}")
             else:
                 self.assertEqual(result[user_id], self.test_data["expected_result_with_failures"][user_id], f"Result mismatch for user {user_id}")
-        
+
         if self.track_quotas:
             self.assertLessEqual(self.max_batch_size, 20, "Max batch size exceeded")
             self.assertLessEqual(self.max_concurrent_app1, 4, "Max concurrent requests per mailbox exceeded for App 1")
@@ -331,10 +331,10 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
     def test_flakiness(self):
         n_runs = int(os.environ.get("FLAKINESS_RUNS", "3"))
         print(f"\nStarting flakiness test ({n_runs} runs, Track Quotas: {self.track_quotas})...")
-        
+
         first_result = None
         first_failures = None
-        
+
         for i in range(n_runs):
             # Reset tracking for each run
             self.max_concurrent_app1 = 0
@@ -342,29 +342,29 @@ class TestEOInPlaceArchiveLoad(unittest.TestCase):
             self.max_batch_size = 0
             self.active_requests_app1 = {}
             self.active_requests_app2 = {}
-            
+
             start_time = time.time()
             result, failures = self._run_simulation()
             end_time = time.time()
-            
+
             print(f"Run {i+1} completed in {end_time - start_time:.2f} seconds")
-            
+
             if self.track_quotas:
                 print(f"  Max batch size: {self.max_batch_size}")
                 print(f"  Max concurrent per mailbox (App 1): {self.max_concurrent_app1}")
                 print(f"  Max concurrent per mailbox (App 2): {self.max_concurrent_app2}")
-                
+
                 self.assertLessEqual(self.max_batch_size, 20, f"Max batch size exceeded in run {i+1}")
                 self.assertLessEqual(self.max_concurrent_app1, 4, f"Max concurrent requests per mailbox exceeded for App 1 in run {i+1}")
                 self.assertLessEqual(self.max_concurrent_app2, 4, f"Max concurrent requests per mailbox exceeded for App 2 in run {i+1}")
-            
+
             if i == 0:
                 first_result = result
                 first_failures = failures
             else:
                 self.assertEqual(result, first_result, f"Results differed in run {i+1}")
                 self.assertEqual(failures, first_failures, f"Failures differed in run {i+1}")
-                
+
         print("Flakiness test passed: All runs yielded identical results.")
 
 if __name__ == "__main__":

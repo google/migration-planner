@@ -21,12 +21,11 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import urllib.parse
 
-import pandas as pd
-import requests
-
 from util import redactor
 from util import security_validators
 from util.constants import GRAPH_BASE_URL
+import pandas as pd
+import requests
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
@@ -38,9 +37,7 @@ _NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _PLAIN_EMAIL_RE = re.compile(
     r"^[+-][A-Za-z0-9._%+'#-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
 )
-DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = (
-    security_validators.DEFAULT_HTTP_TIMEOUT
-)
+DEFAULT_HTTP_TIMEOUT: Tuple[int, int] = security_validators.DEFAULT_HTTP_TIMEOUT
 _MAX_ERROR_TEXT_LEN = 300
 
 
@@ -71,7 +68,9 @@ def sanitize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     dtype = series.dtype
     if isinstance(dtype, pd.CategoricalDtype):
       sanitized.isetitem(idx, series.astype(object).map(sanitize_csv_cell))
-    elif pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype):
+    elif pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(
+        dtype
+    ):
       sanitized.isetitem(idx, series.map(sanitize_csv_cell))
   return sanitized
 
@@ -180,9 +179,18 @@ def resolve_users_from_csv(
         target_urls = [url.format(GRAPH_BASE_URL=GRAPH_BASE_URL, cln=cln)]
       else:
         target_urls = [
-            f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq '{cln}'&$select=id,userPrincipalName",
-            f"{GRAPH_BASE_URL}/users?$filter=mail eq '{cln}'&$select=id,userPrincipalName",
-            f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq 'smtp:{cln}')&$select=id,userPrincipalName",
+            (
+                f"{GRAPH_BASE_URL}/users?$filter=userPrincipalName eq"
+                f" '{cln}'&$select=id,userPrincipalName"
+            ),
+            (
+                f"{GRAPH_BASE_URL}/users?$filter=mail eq"
+                f" '{cln}'&$select=id,userPrincipalName"
+            ),
+            (
+                f"{GRAPH_BASE_URL}/users?$filter=proxyAddresses/any(c:c eq"
+                f" 'smtp:{cln}')&$select=id,userPrincipalName"
+            ),
         ]
       for u in target_urls:
         lookup_error = None

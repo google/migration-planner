@@ -120,12 +120,16 @@ def _locate_git_dir(repo_root: Path) -> Path | None:
     return dot_git.resolve()
   if dot_git.is_file():
     try:
-      first_line = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+      first_line = (
+          dot_git.read_text(encoding="utf-8", errors="replace")
+          .splitlines()[0]
+          .strip()
+      )
     except (OSError, IndexError):
       return None
     if not first_line.startswith("gitdir:"):
       return None
-    raw_gitdir = first_line[len("gitdir:"):].strip()
+    raw_gitdir = first_line[len("gitdir:") :].strip()
     if not raw_gitdir:
       return None
     candidate = Path(raw_gitdir)
@@ -159,12 +163,18 @@ def _read_packed_ref(git_dir: Path, ref_name: str) -> str | None:
     if not packed.is_file() or packed.is_symlink():
       continue
     try:
-      for raw_line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+      for raw_line in packed.read_text(
+          encoding="utf-8", errors="replace"
+      ).splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or line.startswith("^"):
           continue
         parts = line.split(None, 1)
-        if len(parts) == 2 and parts[1] == ref_name and _SHA40_RE.match(parts[0]):
+        if (
+            len(parts) == 2
+            and parts[1] == ref_name
+            and _SHA40_RE.match(parts[0])
+        ):
           return parts[0].lower()
     except OSError:
       continue
@@ -182,7 +192,9 @@ def _read_git_head_sha(repo_root: Path) -> str | None:
     return None
 
   try:
-    head_content = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    head_content = head_file.read_text(
+        encoding="utf-8", errors="replace"
+    ).strip()
   except OSError:
     return None
 
@@ -192,7 +204,7 @@ def _read_git_head_sha(repo_root: Path) -> str | None:
   if not head_content.startswith("ref:"):
     return None
 
-  ref_name = head_content[len("ref:"):].strip()
+  ref_name = head_content[len("ref:") :].strip()
   if not ref_name or "\\" in ref_name or ref_name.startswith("/"):
     return None
   ref_parts = ref_name.split("/")
@@ -307,9 +319,7 @@ def hash_output_directory(output_dir: str | Path) -> list[dict[str, Any]]:
   for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
     current = Path(dirpath)
     # Prune symlinked subdirectories and keep traversal deterministic.
-    dirnames[:] = sorted(
-        d for d in dirnames if not (current / d).is_symlink()
-    )
+    dirnames[:] = sorted(d for d in dirnames if not (current / d).is_symlink())
     for filename in sorted(filenames):
       if current == root and filename == MANIFEST_FILENAME:
         continue
@@ -353,18 +363,19 @@ def build_provenance_manifest(
     archival_path: Path | None = None,
 ) -> dict[str, Any]:
   """Builds a provenance manifest dictionary with no secrets, PII, or local paths."""
-  dep_result = (
-      dependency_check
-      if dependency_check is not None
-      else dependency_guard.check_dependencies(repo_root=repo_root, use_cache=True)
-  )
+  if dependency_check is not None:
+    dep_result = dependency_check
+  else:
+    dep_result = dependency_guard.check_dependencies(
+        repo_root=repo_root, use_cache=True
+    )
   resolved_scan_mode = _sanitize_label(scan_mode, SCAN_MODE_LIVE)
 
   manifest: dict[str, Any] = {
       "schema_version": MANIFEST_SCHEMA_VERSION,
       "provenance_notice": PROVENANCE_NOTICE,
-      "generated_at_utc": datetime.now(timezone.utc).strftime(
-          "%Y-%m-%dT%H:%M:%SZ"
+      "generated_at_utc": (
+          datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
       ),
       "tool": resolve_build_info(
           repo_root=repo_root,
@@ -372,7 +383,9 @@ def build_provenance_manifest(
           archival_path=archival_path,
       ),
       "runtime": {
-          "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+          "python_version": ".".join(
+              str(part) for part in sys.version_info[:3]
+          ),
           "platform": sys.platform,
           "in_venv": dep_result.in_venv,
       },

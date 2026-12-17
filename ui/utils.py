@@ -67,6 +67,8 @@ def make_overprivilege_confirmer(root, stop_event=None, ask=None):
       try:
         answers.append(_show_dialog(client_id, roles))
       except Exception as error:  # pylint: disable=broad-except
+        # Tkinter/customtkinter dialog callbacks can raise TclError or widget
+        # errors; fail closed so the waiting worker thread never hangs.
         run_logger.log(f"Permission confirmation dialog failed: {error}")
         answers.append(False)
       finally:
@@ -589,9 +591,9 @@ def build_large_resource_limit_input(self, ctk, min_val=2, max_val=10, increment
   ).pack(side="left", padx=5)
 
   self.large_resource_limit_var = ctk.IntVar(value=min_val)
-  
+
   steps = (max_val - min_val) // increment
-  
+
   slider = ctk.CTkSlider(
       limit_frame,
       from_=min_val,

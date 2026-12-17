@@ -18,7 +18,7 @@ from util.batch_client import GraphBatchClient
 from util.constants import GRAPH_BASE_URL
 from util.rate_limiter import HybridLimiter
 from util import security_validators
-import util.state_registry
+from util import state_registry
 from util.tls import create_ssl_context
 
 
@@ -28,7 +28,7 @@ class ChatScannerService:
   def __init__(
       self,
       client: GraphBatchClient,
-      metrics: util.state_registry.MetricsRegistry,
+      metrics: state_registry.MetricsRegistry,
       stop_event: typing.Any,
       log_func: typing.Callable[[str], None],
       ui_callback: typing.Callable[..., None],

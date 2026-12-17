@@ -338,4 +338,3 @@ def calculate_batch_duration(
     previous_level = current_level
 
   return total_seconds / 3600.0
-

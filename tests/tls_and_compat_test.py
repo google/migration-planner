@@ -15,9 +15,9 @@
 """Unit tests for OS trust store TLS configuration and Python 3.10 compatibility."""
 
 import ast
-import builtins
 import io
 import json
+import os
 import pathlib
 import re
 import ssl
@@ -29,7 +29,7 @@ from unittest import mock
 
 from util import tls
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO_ROOT = pathlib.Path(os.path.abspath(__file__)).parent.parent
 FIRST_PARTY_DIRS = (
     "chat", "core", "estimators", "scripts", "tests", "tools", "ui", "util"
 )
@@ -80,15 +80,8 @@ def _fake_truststore(version=tls.MIN_TRUSTSTORE_VERSION, **attrs):
 
 
 def _block_truststore_import():
-  """Patches builtins.__import__ so `import truststore` raises ImportError."""
-  real_import = builtins.__import__
-
-  def fake_import(name, *args, **kwargs):
-    if name == "truststore":
-      raise ImportError("No module named 'truststore'")
-    return real_import(name, *args, **kwargs)
-
-  return mock.patch("builtins.__import__", side_effect=fake_import)
+  """Blocks importing truststore so import statements and importlib raise ImportError."""
+  return mock.patch.dict(sys.modules, {"truststore": None})
 
 
 class TlsConfigTest(unittest.TestCase):

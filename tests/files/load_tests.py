@@ -26,7 +26,7 @@ from tests.files.mocks import MockUrlInvoker
 import json
 
 class TestFileEstimatorLoad(unittest.TestCase):
-    
+
     @classmethod
     def setUpClass(cls):
         base_dir = os.path.normpath(os.path.realpath("tests/files/test_data"))
@@ -51,7 +51,7 @@ class TestFileEstimatorLoad(unittest.TestCase):
 
     def setUp(self):
         self.mock_url_invoker = MockUrlInvoker(self.test_data)
-        
+
         self.config = ScanConfig(
             tenant_id="test-tenant",
             client_ids=["test-client-1"],
@@ -74,9 +74,9 @@ class TestFileEstimatorLoad(unittest.TestCase):
             bucket_ranges=[(0, 10240), (10241, 102400), (102401, 1048576), (1048577, float("inf"))],
             max_allowed_depth=3
         )
-        
+
         self.stop_event = threading.Event()
-        
+
         self.estimator = FileEstimator(
             config=self.config,
             url_invoker=self.mock_url_invoker,
@@ -89,24 +89,24 @@ class TestFileEstimatorLoad(unittest.TestCase):
 
     def test_load_simulation_all_sites(self):
         print("Starting load test for FileEstimator (All Sites)...")
-        
+
         failures = []
         start_time = time.time()
         result = self.estimator.calculate_resource_metrics({}, failures)
         end_time = time.time()
-        
+
         print(f"Load test completed in {end_time - start_time:.2f} seconds")
         print(f"Total failures recorded: {len(failures)}")
 
         if failures and len(failures) > 0:
             print("Failures:")
             print(json.dumps(failures, indent=2))
-        
+
         if os.environ.get("SIMULATE_FAILURES", "False").lower() == "true":
             expected = self.test_data.get("expected_result_with_failures", self.test_data["expected_result"])
         else:
             expected = self.test_data["expected_result"]
-        
+
         # Verify results
         # Verify results (Summary Metrics)
         self.assertEqual(result.get("siteCount", 0), expected.get("siteCount", 0))
@@ -122,16 +122,16 @@ class TestFileEstimatorLoad(unittest.TestCase):
         self.assertEqual(result.get("folderCountExceedingDepthLimit", 0), expected.get("folderCountExceedingDepthLimit", 0))
         self.assertEqual(result.get("fileCountExceedingDepthLimit", 0), expected.get("fileCountExceedingDepthLimit", 0))
         self.assertEqual(result.get("tenantLevelLargeResourceCount", 0), expected.get("tenantLevelLargeResourceCount", 0))
-        
+
         # Verify file size distribution
         for e_bucket in expected.get("tenantLevelFileSizeDistribution", {}).get("buckets", []):
             r_bucket = next((b for b in result.get("tenantLevelFileSizeDistribution", {}).get("buckets", []) if b["sizeRange"] == tuple(e_bucket["sizeRange"])), None)
             self.assertIsNotNone(r_bucket)
             self.assertEqual(r_bucket["count"], e_bucket["count"])
-            
+
         # Verify large resources
         self.assertEqual(len(result.get("tenantLevelLargeResources", [])), len(expected.get("tenantLevelLargeResources", [])))
-        
+
         # Verify drive metrics
         for drive_id, e_drive in expected.get("driveMetrics", {}).items():
             r_drive = result.get("driveMetrics", {}).get(drive_id)
@@ -186,9 +186,9 @@ class TestFileEstimatorLoad(unittest.TestCase):
             h = int(hashlib.md5(email.encode('utf-8')).hexdigest(), 16)
             drive_id = drives_list[h % len(drives_list)]
             subset_drive_ids.append(drive_id)
-            
+
         subset_drive_ids = list(set(subset_drive_ids))
-        
+
         root_site_ids = []
         for drive_id in subset_drive_ids:
             site_id = next((sid for sid, s in self.test_data.get("sites", {}).items() if drive_id in s.get("drives", [])), "root")
@@ -201,7 +201,7 @@ class TestFileEstimatorLoad(unittest.TestCase):
                         site_id = parent_id
             root_site_ids.append(site_id)
         root_site_ids = list(set(root_site_ids))
-        
+
         all_resolved_sites = []
         visited = set()
         def collect_subsites(site_id, level):
@@ -212,20 +212,20 @@ class TestFileEstimatorLoad(unittest.TestCase):
             subsite_ids = self.test_data.get("sites", {}).get(site_id, {}).get("subsites", [])
             for sid in subsite_ids:
                 collect_subsites(sid, level + 1)
-                
+
         for site_id in root_site_ids:
             collect_subsites(site_id, 0)
-            
+
         all_site_ids = [s["siteId"] for s in all_resolved_sites]
-        
+
         scanned_drives = []
         for sid in all_site_ids:
             scanned_drives.extend(self.test_data.get("sites", {}).get(sid, {}).get("drives", []))
         scanned_drives = list(set(scanned_drives))
-        
+
         personal_site_dl_count = sum(len(self.test_data.get("sites", {}).get(sid, {}).get("drives", [])) for sid in root_site_ids)
         team_site_dl_count = sum(len(self.test_data.get("sites", {}).get(sid, {}).get("drives", [])) for sid in all_site_ids if sid not in root_site_ids)
-        
+
         expected = {
             "siteCount": len(root_site_ids),
             "subsiteCount": len(all_site_ids) - len(root_site_ids),
@@ -244,17 +244,17 @@ class TestFileEstimatorLoad(unittest.TestCase):
             "tenantLevelLargeResourceCount": 0,
             "tenantLevelFileSizeDistribution": {"buckets": []}
         }
-        
+
         bucket_ranges = [(0, 10240), (10241, 102400), (102401, 1048576), (1048577, float("inf"))]
         for size_range in bucket_ranges:
             expected["tenantLevelFileSizeDistribution"]["buckets"].append({
                 "sizeRange": size_range,
                 "count": 0
             })
-            
+
         is_simulate_failures = os.environ.get("SIMULATE_FAILURES", "False").lower() == "true"
         expected_key = "expected_result_with_failures" if is_simulate_failures else "expected_result"
-        
+
         for drive_id in scanned_drives:
             d_expected = self.test_data.get(expected_key, {}).get("driveMetrics", {}).get(drive_id)
             if d_expected:
@@ -265,29 +265,29 @@ class TestFileEstimatorLoad(unittest.TestCase):
                 expected["fileCountExceedingDepthLimit"] += d_expected.get("fileCountExceedingDepthLimit", 0)
                 expected["maxFolderDepth"] = max(expected["maxFolderDepth"], d_expected.get("maxEffectiveDepth", 0))
                 expected["tenantLevelLargeResourceCount"] += len(d_expected.get("largeResources", []))
-                
+
                 for bucket in d_expected.get("fileSizeDistribution", {}).get("buckets", []):
                     r_bucket = next(b for b in expected["tenantLevelFileSizeDistribution"]["buckets"] if b["sizeRange"] == tuple(bucket["sizeRange"]))
                     r_bucket["count"] += bucket["count"]
-                    
+
         # Count other large resources (DLs, Subsites, Site Collections)
         all_large_resources = self.test_data.get(expected_key, {}).get("tenantLevelLargeResources", [])
         for lr in all_large_resources:
             lr_type = lr.get("type")
             lr_id = lr.get("id")
-            
+
             if lr_type == "DOCUMENT LIBRARY" and lr_id in scanned_drives:
                 expected["tenantLevelLargeResourceCount"] += 1
             elif lr_type == "SUBSITE" and lr_id in all_site_ids and lr_id not in root_site_ids:
                 expected["tenantLevelLargeResourceCount"] += 1
             elif lr_type == "SITE COLLECTION" and lr_id in root_site_ids:
                 expected["tenantLevelLargeResourceCount"] += 1
-                    
+
         return expected, subset_drive_ids
 
     def test_load_simulation_from_csv(self):
         print("Starting load test for FileEstimator (from CSV UPNs subset)...")
-        
+
         # Test with a subset of 5 email IDs
         email_ids = [f"user-{i}@domain.com" for i in range(5)]
         expected, subset_drive_ids = self._get_expected_for_subset(email_ids)
@@ -296,16 +296,16 @@ class TestFileEstimatorLoad(unittest.TestCase):
         start_time = time.time()
         result = self.estimator.calculate_resource_metrics({"emailIds": email_ids}, failures)
         end_time = time.time()
-        
+
         print(f"UPN Load test completed in {end_time - start_time:.2f} seconds")
         print(f"Total failures recorded: {len(failures)}")
-        
+
         if failures and len(failures) > 0:
             print("Failures:")
             print(json.dumps(failures, indent=2))
-            
+
         self.assertEqual(len(failures), 0)
-            
+
         # Summary Metrics Assertions for UPN scan path (matching whole tenant metrics)
         self.assertEqual(result.get("siteCount", 0), expected.get("siteCount", 0))
         self.assertEqual(result.get("personalSiteCount", 0), expected.get("personalSiteCount", 0))
@@ -314,7 +314,7 @@ class TestFileEstimatorLoad(unittest.TestCase):
         self.assertEqual(result.get("personalSiteDLCount", 0), expected.get("personalSiteDLCount", 0))
         self.assertEqual(result.get("teamSiteDLCount", 0), expected.get("teamSiteDLCount", 0))
         self.assertEqual(result.get("listCount", 0), expected.get("listCount", 0))
-        
+
         # Crawled content metrics (should match whole tenant expected values)
         self.assertEqual(result.get("folderCount", 0), expected.get("folderCount", 0))
         self.assertEqual(result.get("fileCount", 0), expected.get("fileCount", 0))
@@ -322,13 +322,13 @@ class TestFileEstimatorLoad(unittest.TestCase):
         self.assertEqual(result.get("folderCountExceedingDepthLimit", 0), expected.get("folderCountExceedingDepthLimit", 0))
         self.assertEqual(result.get("fileCountExceedingDepthLimit", 0), expected.get("fileCountExceedingDepthLimit", 0))
         self.assertEqual(result.get("tenantLevelLargeResourceCount", 0), expected.get("tenantLevelLargeResourceCount", 0))
-        
+
         # Verify file size distribution
         for e_bucket in expected.get("tenantLevelFileSizeDistribution", {}).get("buckets", []):
             r_bucket = next((b for b in result.get("tenantLevelFileSizeDistribution", {}).get("buckets", []) if b["sizeRange"] == tuple(e_bucket["sizeRange"])), None)
             self.assertIsNotNone(r_bucket)
             self.assertEqual(r_bucket["count"], e_bucket["count"])
-            
+
         # Verify siteIdToMail mapping UPN mapping
         site_id_to_mail = result.get("siteIdToMail", {})
         drives_list = list(self.test_data["drives"].keys())
@@ -348,10 +348,10 @@ class TestFileEstimatorLoad(unittest.TestCase):
 
     def test_email_ids_simulation(self):
         print("Starting emailIds targeted scan test for FileEstimator...")
-        
+
         failures = []
         email_ids = ["adelev@smh3v.onmicrosoft.com", "alexw@smh3v.onmicrosoft.com"]
-        
+
         # Test the direct method return value
         site_discovery_progress_metrics = {
             "siteCount": 0,
@@ -362,9 +362,9 @@ class TestFileEstimatorLoad(unittest.TestCase):
             "driveCount": 0,
         }
         result = self.estimator._get_sites_for_users(email_ids, site_discovery_progress_metrics)
-        
+
         self.assertEqual(len(failures), 0, f"Expected 0 failures, got: {failures}")
-        
+
         # Verify that we mapped both email IDs to site IDs
         self.assertEqual(set(result.keys()), set(email_ids))
         for email in email_ids:
@@ -376,7 +376,7 @@ class TestFileEstimatorLoad(unittest.TestCase):
         # Get list of site IDs in test data
         site_ids = list(self.test_data["sites"].keys())
         self.assertTrue(len(site_ids) >= 4, "Test requires at least 4 sites in mock data")
-        
+
         site_1 = "root"
         # Find a leaf site (has no subsites)
         site_2 = next(sid for sid, s in self.test_data["sites"].items() if not s.get("subsites") and sid != "root")
@@ -384,15 +384,15 @@ class TestFileEstimatorLoad(unittest.TestCase):
         site_3 = next(sid for sid, s in self.test_data["sites"].items() if sid not in ["root", site_2] and len(s.get("drives", [])) > 0)
         # Find another site with drives that is not site_2 or site_3
         site_4 = next(sid for sid, s in self.test_data["sites"].items() if sid not in ["root", site_2, site_3] and len(s.get("drives", [])) > 0)
-        
+
         # Determine a drive ID for site 4 to fail its delta crawl
         drive_id = self.test_data["sites"][site_4]["drives"][0]
-        
+
         lists_path = f"/sites/{site_1}/lists"
         subsite_path = f"/sites/{site_2}/sites"
         drives_path = f"/sites/{site_3}/drives"
         delta_path = f"/drives/{drive_id}/root/delta"
-        
+
         # Set up mock to return a 500 Internal Server Error status for all these paths
         session_custom_responses = self.mock_url_invoker.token_manager.session.custom_responses
         session_custom_responses[subsite_path] = (
@@ -411,39 +411,39 @@ class TestFileEstimatorLoad(unittest.TestCase):
             500,
             {"error": {"message": "Delta Fetch Failure Simulation"}}
         )
-        
+
         failures = []
         try:
             # Run estimator
             result = self.estimator.calculate_resource_metrics({}, failures)
-            
+
             # Assert that the failures were recorded
             self.assertTrue(len(failures) >= 4, f"Expected at least 4 failures to be recorded, got: {failures}")
-            
+
             # 1. Check Subsite Fetch Failure
             subsite_fail = next((f for f in failures), None)
             self.assertIsNotNone(subsite_fail, f"Expected subsite fail in: {failures}")
             self.assertEqual(subsite_fail.get("statusCode"), 500)
             self.assertEqual(subsite_fail.get("type").name, "FAILURE_STATUS_CODE_ERROR")
-            
+
             # 2. Check Lists Fetch Failure
             lists_fail = next((f for f in failures), None)
             self.assertIsNotNone(lists_fail, f"Expected lists fail in: {failures}")
             self.assertEqual(lists_fail.get("statusCode"), 500)
             self.assertEqual(lists_fail.get("type").name, "FAILURE_STATUS_CODE_ERROR")
-            
+
             # 3. Check Drives Fetch Failure
             drives_fail = next((f for f in failures), None)
             self.assertIsNotNone(drives_fail, f"Expected drives fail in: {failures}")
             self.assertEqual(drives_fail.get("statusCode"), 500)
             self.assertEqual(drives_fail.get("type").name, "FAILURE_STATUS_CODE_ERROR")
-            
+
             # 4. Check Delta Fetch Failure
             delta_fail = next((f for f in failures), None)
             self.assertIsNotNone(delta_fail, f"Expected delta fail in: {failures}")
             self.assertEqual(delta_fail.get("statusCode"), 500)
             self.assertEqual(delta_fail.get("type").name, "FAILURE_STATUS_CODE_ERROR")
-            
+
         finally:
             # Clean up the custom responses
             for path in [subsite_path, lists_path, drives_path, delta_path]:
@@ -460,17 +460,17 @@ class TestFileEstimatorLoad(unittest.TestCase):
             500,
             {"error": {"message": "Top-level Sites Fetch Failure Simulation"}}
         )
-        
+
         failures = []
         try:
             result = self.estimator.calculate_resource_metrics({}, failures)
-            
+
             # Check that the main error block caught it
             self.assertTrue(len(failures) > 0, "Expected failure to be recorded")
             top_failure = next((f for f in failures if "Error in fetching site" in f.get("message", "")), None)
             self.assertIsNotNone(top_failure)
             self.assertEqual(top_failure.get("statusCode"), 500)
-            
+
         finally:
             if sites_path in session_custom_responses:
                 del session_custom_responses[sites_path]

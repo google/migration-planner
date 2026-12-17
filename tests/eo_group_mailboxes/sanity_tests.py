@@ -10,7 +10,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
     def setUp(self):
         self.mock_url_invoker = MagicMock(spec=UrlInvoker)
-        
+
         self.config = ScanConfig(
             tenant_id="test-tenant",
             client_ids=["test-client"],
@@ -31,7 +31,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             backoff=1,
             eta_max_users=5
         )
-        
+
         self.stop_event = threading.Event()
         self.estimator = EOGroupMailBoxEstimator(
             config=self.config,
@@ -45,7 +45,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "tenant_query" in headers:
                     responses.append({
                         "id": req_id,
@@ -85,9 +85,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 10, "group2": 10})
         self.assertEqual(thread_ids_count, {"group1": 2, "group2": 2})
         self.assertEqual(len(failures), 0)
@@ -98,7 +98,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "group_id" in headers and "thread_id" not in headers:
                     group_id = headers["group_id"]
                     responses.append({
@@ -126,9 +126,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {"group_ids": ["group1"]}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 3})
         self.assertEqual(thread_ids_count, {"group1": 1})
         self.assertEqual(len(failures), 0)
@@ -139,7 +139,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "tenant_query" in headers:
                     responses.append({
                         "id": req_id,
@@ -156,9 +156,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {})
         self.assertEqual(thread_ids_count, {})
         self.assertEqual(len(failures), 0)
@@ -170,7 +170,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "tenant_query" in headers:
                     responses.append({
                         "id": req_id,
@@ -195,9 +195,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 0})
         self.assertEqual(thread_ids_count, {"group1": 0})
         self.assertEqual(len(failures), 1)
@@ -212,7 +212,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "tenant_query" in headers:
                     responses.append({
                         "id": req_id,
@@ -245,9 +245,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 0})
         self.assertEqual(thread_ids_count, {"group1": 1})
         # _get_post_count_for_threads does take failures list and appends to it via create_request_to_response_map
@@ -262,7 +262,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "tenant_query" in headers:
                     if call_count == 0:
                         responses.append({
@@ -296,9 +296,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 0, "group2": 0})
         self.assertEqual(thread_ids_count, {"group1": 0, "group2": 0})
 
@@ -306,9 +306,9 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
         self.stop_event.set()
         data = {"group_ids": ["group1"]}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 0})
         self.assertEqual(thread_ids_count, {"group1": 0})
 
@@ -320,7 +320,7 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
             for req in batch:
                 req_id = req.get("id")
                 headers = req.get("headers", {})
-                
+
                 if "tenant_query" in headers:
                     responses.append({
                         "id": req_id,
@@ -362,12 +362,11 @@ class TestEOGroupMailBoxEstimator(unittest.TestCase):
 
         data = {}
         failures = []
-        
+
         result, thread_ids_count = self.estimator.calculate_resource_count(data, failures)
-        
+
         self.assertEqual(result, {"group1": 10})
         self.assertEqual(thread_ids_count, {"group1": 2})
 
 if __name__ == "__main__":
     unittest.main()
-

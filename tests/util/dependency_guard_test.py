@@ -295,15 +295,44 @@ class DependencyGuardTest(unittest.TestCase):
       self.assertEqual(bad_res.record_mismatches[0]["reason"], "hash_mismatch")
 
   def test_works_when_cwd_is_outside_repo(self):
+    import shutil
+
     prev_cwd = os.getcwd()
+    runfiles_root = Path(os.path.abspath(__file__)).parent.parent.parent
     with tempfile.TemporaryDirectory() as td:
       try:
         os.chdir(td)
-        result = dependency_guard.check_dependencies(use_cache=False)
+        default_root = dependency_guard._default_repo_root()
+        manifest_in_default = default_root / "requirements.manifest.json"
+        if (
+            not manifest_in_default.is_file()
+            or manifest_in_default.is_symlink()
+        ):
+          # Under hermetic Blaze .par runfiles, __file__.resolve() points into
+          # /build/cas and data files are CAS symlinks. Materialize real files
+          # in a separate temp root so symlink-escape checks remain strict.
+          with tempfile.TemporaryDirectory() as repo_td:
+            real_root = Path(repo_td) / "repo"
+            real_root.mkdir()
+            shutil.copy2(
+                runfiles_root / "requirements.lock",
+                real_root / "requirements.lock",
+            )
+            shutil.copy2(
+                runfiles_root / "requirements.manifest.json",
+                real_root / "requirements.manifest.json",
+            )
+            with mock.patch.object(
+                dependency_guard, "_default_repo_root", return_value=real_root
+            ):
+              result = dependency_guard.check_dependencies(use_cache=False)
+        else:
+          result = dependency_guard.check_dependencies(use_cache=False)
         self.assertNotIn(
             result.status,
             ("manifest_missing", "manifest_invalid", "manifest_stale"),
-            f"Guard failed to find repo-root manifest from alternate cwd: {result}",
+            "Guard failed to find repo-root manifest from alternate cwd:"
+            f" {result}",
         )
       finally:
         os.chdir(prev_cwd)
@@ -354,7 +383,7 @@ class DependencyGuardTest(unittest.TestCase):
         self.assertEqual(dependency_guard.main(["--allow-drift"]), 0)
 
   def test_checked_in_manifest_matches_checked_in_lockfile(self):
-    repo_root = Path(__file__).resolve().parent.parent.parent
+    repo_root = Path(os.path.abspath(__file__)).parent.parent.parent
     lock_path = repo_root / "requirements.lock"
     manifest_path = repo_root / "requirements.manifest.json"
     self.assertTrue(lock_path.is_file(), "requirements.lock must exist")

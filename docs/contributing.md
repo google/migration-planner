@@ -4,10 +4,10 @@ Thank you for your interest in Migration Planner.
 
 ## This Repository Is a Read-Only Mirror
 
-This GitHub repository is a one-way, read-only mirror of the project. Changes
-are made by the project maintainers and published here, so **we do not accept
-pull requests**. Pull requests opened against this repository will be closed
-without review.
+This GitHub repository is a read-only mirror of the project. Changes are made by
+the project maintainers and published here, so **we do not accept pull
+requests**. Pull requests opened against this repository will be closed without
+review.
 
 ## How to Contribute: GitHub Issues
 

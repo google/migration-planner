@@ -19,13 +19,14 @@ Run with:
 """
 
 import ast
+import os
 import pathlib
 import unittest
 
 from util import connectors
 from util import constants
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO_ROOT = pathlib.Path(os.path.abspath(__file__)).parent.parent
 
 # Modules whose exception handlers name explicit exception classes, so
 # KeyboardInterrupt and SystemExit always propagate.

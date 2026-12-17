@@ -198,27 +198,27 @@ def process_pagination_responses(
 ) -> List[Dict[str, Any]]:
     next_items = []
     batch_responses_map = {int(resp["id"]): resp for resp in responses}
-    
+
     for req in batch:
         req_id = req["id"]
         key = req["headers"][grouping_key]
 
         if req_id in batch_responses_map:
-            resp = batch_responses_map[req_id] 
+            resp = batch_responses_map[req_id]
             # Retrieve original response object
             orig_entry = orig_map.get(key)
             orig_resp = orig_entry["resp"] if isinstance(orig_entry, dict) and "resp" in orig_entry else orig_entry
-            
+
             if "body" in resp and "value" in resp["body"]:
                 if store_responses and orig_resp and "body" in orig_resp and "value" in orig_resp["body"]:
                     orig_resp["body"]["value"] += resp["body"]["value"]
                 if progress_callback is not None:
                     progress_callback(resp["body"]["value"], "@odata.nextLink" in resp["body"])
-                
+
                 if "@odata.nextLink" in resp["body"]:
                     next_url = resp["body"]["@odata.nextLink"]
                     relative_url = get_relative_url(next_url, base_url)
-                    
+
                     # Create next item with all original headers preserved
                     next_item = dict(req["headers"])
                     next_item["url"] = relative_url
@@ -240,7 +240,7 @@ def process_pagination_responses(
               "statusCode": None,
               "message": "No response found for API Call."
             })
-                    
+
     return next_items
 
 def create_request_to_response_map(

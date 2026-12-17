@@ -21,7 +21,6 @@ from typing import Any, Iterable, Sequence, Union
 
 from util import identifiers
 
-
 TEARDOWN_REMINDER = (
     "[REMINDER] Scan complete. When your assessment is finished, revoke admin "
     "consent, delete client secrets/certificates, and remove any temporary "

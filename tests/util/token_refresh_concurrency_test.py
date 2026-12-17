@@ -15,6 +15,7 @@
 """Unit tests for coordinated token renewal across concurrent workers."""
 
 import asyncio
+import os
 import pathlib
 import queue
 import re
@@ -33,7 +34,7 @@ from util import redactor
 from util.files_shallow import cert_token_manager
 from util.files_shallow import sp_rest_connector
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+REPO_ROOT = pathlib.Path(os.path.abspath(__file__)).parent.parent.parent
 
 WORKER_COUNT = 16
 JOIN_TIMEOUT_SECONDS = 15.0
@@ -248,6 +249,7 @@ def _run_workers(worker, count: int = WORKER_COUNT):
       barrier.wait(timeout=JOIN_TIMEOUT_SECONDS)
       results[index] = worker(index)
     except Exception as error:  # pylint: disable=broad-except
+      # Capture any worker-thread failure so the main test thread can assert on it.
       raised.append(error)
 
   threads = [
@@ -1771,6 +1773,7 @@ class TokenSlotSingleWriterTest(unittest.TestCase):
       dir_path = REPO_ROOT / dirname
       if dir_path.is_dir():
         py_files.extend(dir_path.rglob("*.py"))
+    self.assertTrue(py_files)
 
     other_writers = []
     for path in py_files:

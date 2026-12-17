@@ -420,6 +420,7 @@ def _run_with_progress(tool, ctk, title: str, message: str, func):
     try:
       outcome["result"] = func()
     except Exception as error:  # pylint: disable=broad-except
+      # Forward any worker callback failure to the caller so the modal always closes.
       outcome["error"] = error
     finally:
       outcome["done"] = True
@@ -1049,6 +1050,7 @@ def close_scan_certificate_manager(tool) -> None:
     try:
       close()
     except Exception as err:  # pylint: disable=broad-except
+      # Best-effort UI cleanup must not mask scan completion or raise on close.
       logger.debug("Closing the certificate token manager failed: %s", err)
 
 
@@ -1243,6 +1245,7 @@ def _call_raising_throttling(func, stage: str):
   try:
     return func()
   except Exception as error:  # pylint: disable=broad-except
+    # Inspect arbitrary auth/network exceptions for throttling metadata before re-raising.
     throttled = _throttling_from_exception(error, stage)
     if throttled is not None:
       raise throttled from error
@@ -1375,6 +1378,7 @@ def validate_certificate_auth(config, current_logger=None) -> tuple[bool, str]:
   except ThrottledError:
     raise
   except Exception as e:  # pylint: disable=broad-except
+    # Surface any pre-flight failure as (False, message) so the UI can offer Retry.
     return False, str(e)
 
 
@@ -1434,6 +1438,7 @@ def run_certificate_auth_check(tool, config, ctk) -> bool:
       except ThrottledError as throttled:
         outcome["throttled"] = throttled
       except Exception as error:  # pylint: disable=broad-except
+        # Prevent unexpected worker exceptions from escaping silently or hanging UI polling.
         outcome["result"] = (False, f"Unexpected error: {error}")
       finally:
         # Always signal completion so the progress dialog can never hang.

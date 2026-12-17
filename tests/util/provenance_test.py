@@ -95,7 +95,7 @@ class ProvenanceTest(unittest.TestCase):
       self.assertEqual(info["commit_sha"], fake_sha)
       self.assertEqual(info["version"], "4.3.3")  # No 'tag:' entry, so unchanged.
     # The export-subst placeholders must stay out of importable Python modules.
-    repo_root = Path(provenance.__file__).resolve().parent.parent
+    repo_root = Path(os.path.abspath(provenance.__file__)).parent.parent
     build_info_src = (repo_root / "util" / "_build_info.py").read_text(encoding="utf-8")
     self.assertNotIn("$Format:", build_info_src)
     gitattributes = (repo_root / ".gitattributes").read_text(encoding="utf-8")
@@ -106,7 +106,7 @@ class ProvenanceTest(unittest.TestCase):
   @unittest.skipUnless(shutil.which("git"), "git is not installed")
   def test_git_archive_expands_archival_file(self):
     """End to end: `git archive` fills in build_archival.txt via .gitattributes."""
-    repo_root = Path(provenance.__file__).resolve().parent.parent
+    repo_root = Path(os.path.abspath(provenance.__file__)).parent.parent
     git = [
         "git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",

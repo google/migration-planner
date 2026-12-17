@@ -18,6 +18,7 @@ Sites are referenced by their position in a list sorted by ETA (descending), so
 this module has no UI or DataFrame dependencies and can be unit-tested directly.
 """
 
+import dataclasses
 from typing import Callable, List, NamedTuple, Sequence, Tuple
 
 import pandas as pd
@@ -93,6 +94,7 @@ def split_tail_into_groups(tail_count: int, group_size: int) -> List[int]:
 Totals = Tuple[float, ...]
 
 
+@dataclasses.dataclass(slots=True, eq=False, repr=False, match_args=False)
 class _BatchSeries:
   """A lane's sequence of batches of one kind (P90 or regular), built in order.
 
@@ -102,15 +104,12 @@ class _BatchSeries:
   costs one ETA evaluation.
   """
 
-  __slots__ = ("max_sites", "eta_fn", "batches", "open_totals", "open_eta", "closed_eta")
-
-  def __init__(self, max_sites: int, eta_fn: Callable[[Totals], float]):
-    self.max_sites = max_sites
-    self.eta_fn = eta_fn
-    self.batches: List[List[int]] = []
-    self.open_totals: Totals = ()
-    self.open_eta = 0.0
-    self.closed_eta = 0.0
+  max_sites: int
+  eta_fn: Callable[[Totals], float]
+  batches: List[List[int]] = dataclasses.field(default_factory=list, init=False)
+  open_totals: Totals = dataclasses.field(default=(), init=False)
+  open_eta: float = dataclasses.field(default=0.0, init=False)
+  closed_eta: float = dataclasses.field(default=0.0, init=False)
 
   def append(self, positions: List[int], totals: Totals) -> None:
     if self.batches and len(self.batches[-1]) + len(positions) <= self.max_sites:

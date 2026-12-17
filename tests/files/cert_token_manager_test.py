@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from core import cert_auth
+from estimators.factory import EstimatorFactory
 from tests.files.cert_auth_test import CertAuthTestBase
 from tests.files.cert_auth_test import CLIENT
 from tests.files.cert_auth_test import TENANT
@@ -120,8 +121,6 @@ class CertTokenManagerKeyTest(CertAuthTestBase):
       manager.load_or_generate_all_certificates()
 
   def test_factory_closes_certificate_manager(self):
-    from estimators.factory import EstimatorFactory  # pylint: disable=g-import-not-at-top
-
     config = mock.Mock(
         tenant_id=TENANT,
         client_ids=[CLIENT],

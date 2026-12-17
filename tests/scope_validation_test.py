@@ -16,6 +16,7 @@
 
 import base64
 import json
+import os
 import pathlib
 import threading
 import unittest
@@ -26,7 +27,7 @@ from util import auth_manager
 from util import connectors
 from util import scope_validator
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO_ROOT = pathlib.Path(os.path.abspath(__file__)).parent.parent
 
 
 def _make_jwt(roles: list[str]) -> str:
