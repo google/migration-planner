@@ -4,10 +4,8 @@
 # universal hash-pinned lockfile inside a fresh virtual environment:
 #   pip install --require-hashes -r requirements.lock
 #
-# Supported lockfile target: Python 3.11–3.13 on Windows, macOS, and Linux.
-# (Python 3.10 reached EOL in Oct 2026; Pillow >=13.0.0 fixes 43 known-
-# vulnerability advisories (PYSEC/CVE/GHSA IDs) in Pillow 12.x and requires
-# Python >=3.11.)
+# Supported lockfile target: Python 3.11–3.13 on Windows, macOS, and Linux
+# (Python 3.10 reached EOL in October 2026).
 #
 # To update dependencies after editing this file, regenerate both the lockfile
 # and the per-OS/per-Python accidental-drift manifest:
@@ -31,7 +29,6 @@ keyring>=25.7.0,<26
 # cryptography version follows the locked msal version.
 msal>=1.39.0,<2
 pandas>=3.0.0,<4
-Pillow>=13.0.0,<14
 psutil>=7.0.0,<8
 requests>=2.32.4,<3
 sortedcontainers>=2.4.0,<3

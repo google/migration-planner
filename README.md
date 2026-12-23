@@ -110,7 +110,9 @@ The Migration Planner is a desktop application designed to help deployment partn
 
 ### 1. Python Version
 
-Migration Planner and its hash-locked dependency file (`requirements.lock`) support **Python 3.11 through 3.13** across Windows, macOS, and Linux (Python 3.10 reached EOL in October 2026 and cannot receive `Pillow >= 13.0.0` security fixes).
+Migration Planner and its hash-locked dependency file (`requirements.lock`)
+support **Python 3.11 through 3.13** across Windows, macOS, and Linux (Python
+3.10 reached EOL in October 2026).
 
 > **macOS hardware:** macOS installs need an Apple Silicon (arm64) Mac running macOS 11 or later with a native arm64 Python. The locked `cryptography` release publishes macOS builds for arm64 only, so Intel (x86_64) Macs are not a supported platform.
 
